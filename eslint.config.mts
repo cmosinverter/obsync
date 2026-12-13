@@ -10,6 +10,8 @@ export default defineConfig(
 		'version-bump.mjs',
 		'scripts',
 		'dev',
+		'test',
+		'vitest.config.ts',
 		'versions.json',
 		'main.js',
 		'package.json',

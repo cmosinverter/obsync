@@ -9,12 +9,18 @@ export interface ObsyncSettings {
 	username: string;
 	/** Stored in plain text in data.json for now; see the plan's credentials section. */
 	password: string;
+	/**
+	 * Folder under /obsidian/ this vault syncs with. Typed in by hand for now;
+	 * stage 5 replaces this with a picker that also checks .vault.json.
+	 */
+	remoteVault: string;
 }
 
 export const DEFAULT_SETTINGS: ObsyncSettings = {
 	serverUrl: '',
 	username: '',
 	password: '',
+	remoteVault: '',
 };
 
 export class ObsyncSettingTab extends PluginSettingTab {
@@ -65,5 +71,28 @@ export class ObsyncSettingTab extends PluginSettingTab {
 					},
 				);
 			});
+
+		new Setting(containerEl).setName('Remote vault').setHeading();
+
+		new Setting(containerEl)
+			.setName('Test connection')
+			.setDesc('Lists the vault folders under /obsidian/ on the server.')
+			.addButton((button) =>
+				button.setButtonText('Test').onClick(async () => {
+					button.setDisabled(true);
+					await this.plugin.testConnection();
+					button.setDisabled(false);
+				}),
+			);
+
+		new Setting(containerEl)
+			.setName('Remote vault folder')
+			.setDesc('Name of the folder under /obsidian/ that this vault syncs with.')
+			.addText((text) =>
+				text.setValue(this.plugin.settings.remoteVault).onChange(async (value) => {
+					this.plugin.settings.remoteVault = value.trim().replace(/^\/+|\/+$/g, '');
+					await this.plugin.saveSettings();
+				}),
+			);
 	}
 }

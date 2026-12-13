@@ -1,0 +1,64 @@
+/** A file or folder on the server, as PROPFIND reports it. */
+export interface RemoteEntry {
+	/** Decoded, relative to the client's base path, no leading or trailing slash. */
+	path: string;
+	isDir: boolean;
+	size?: number;
+	etag?: string;
+	/** Milliseconds since epoch, from getlastmodified. */
+	lastModified?: number;
+}
+
+const DAV = 'DAV:';
+
+function child(el: Element, name: string): Element | undefined {
+	return el.getElementsByTagNameNS(DAV, name)[0];
+}
+
+function decodePath(path: string): string {
+	return path.split('/').map(decodeURIComponent).join('/');
+}
+
+function trimSlashes(path: string): string {
+	return path.replace(/^\/+|\/+$/g, '');
+}
+
+/**
+ * Parses a 207 Multi-Status body. basePath is the URL path the client's paths are relative to,
+ * e.g. "/obsidian"; responses outside it are dropped.
+ */
+export function parseMultistatus(xml: string, basePath: string): RemoteEntry[] {
+	const doc = new DOMParser().parseFromString(xml, 'application/xml');
+	const base = trimSlashes(decodePath(basePath));
+	const entries: RemoteEntry[] = [];
+
+	for (const response of Array.from(doc.getElementsByTagNameNS(DAV, 'response'))) {
+		const href = child(response, 'href')?.textContent?.trim();
+		if (!href) continue;
+		const full = trimSlashes(decodePath(new URL(href, 'http://placeholder').pathname));
+		let path: string;
+		if (base === '') path = full;
+		else if (full === base) path = '';
+		else if (full.startsWith(base + '/')) path = full.slice(base.length + 1);
+		else continue;
+
+		const entry: RemoteEntry = { path, isDir: false };
+		for (const propstat of Array.from(response.getElementsByTagNameNS(DAV, 'propstat'))) {
+			const status = child(propstat, 'status')?.textContent ?? '';
+			if (!/\s2\d\d\s/.test(` ${status} `)) continue;
+			const prop = child(propstat, 'prop');
+			if (!prop) continue;
+
+			const type = child(prop, 'resourcetype');
+			if (type && child(type, 'collection')) entry.isDir = true;
+			const size = child(prop, 'getcontentlength')?.textContent;
+			if (size) entry.size = Number(size);
+			const etag = child(prop, 'getetag')?.textContent;
+			if (etag) entry.etag = etag;
+			const modified = child(prop, 'getlastmodified')?.textContent;
+			if (modified && !Number.isNaN(Date.parse(modified))) entry.lastModified = Date.parse(modified);
+		}
+		entries.push(entry);
+	}
+	return entries;
+}
