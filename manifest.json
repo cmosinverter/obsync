@@ -1,0 +1,9 @@
+{
+	"id": "obsync",
+	"name": "Obsync",
+	"version": "0.1.0",
+	"minAppVersion": "1.0.0",
+	"description": "Sync vaults between devices through a WebDAV server (e.g. Synology NAS).",
+	"author": "",
+	"isDesktopOnly": false
+}

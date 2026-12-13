@@ -1,0 +1,69 @@
+import { App, PluginSettingTab, Setting } from 'obsidian';
+import type ObsyncPlugin from './main';
+import { normalizeServerUrl } from './url';
+
+/** The settings this plugin saves in its data.json. */
+export interface ObsyncSettings {
+	/** WebDAV server root, e.g. https://nas.example.com:5006 */
+	serverUrl: string;
+	username: string;
+	/** Stored in plain text in data.json for now; see the plan's credentials section. */
+	password: string;
+}
+
+export const DEFAULT_SETTINGS: ObsyncSettings = {
+	serverUrl: '',
+	username: '',
+	password: '',
+};
+
+export class ObsyncSettingTab extends PluginSettingTab {
+	plugin: ObsyncPlugin;
+
+	constructor(app: App, plugin: ObsyncPlugin) {
+		super(app, plugin);
+		this.plugin = plugin;
+	}
+
+	display(): void {
+		const { containerEl } = this;
+		containerEl.empty();
+
+		new Setting(containerEl).setName('Connection').setHeading();
+
+		new Setting(containerEl)
+			.setName('Server URL')
+			.setDesc('WebDAV server root, for example https://nas.example.com:5006')
+			.addText((text) =>
+				text
+					.setPlaceholder('https://nas.example.com:5006')
+					.setValue(this.plugin.settings.serverUrl)
+					.onChange(async (value) => {
+						this.plugin.settings.serverUrl = normalizeServerUrl(value);
+						await this.plugin.saveSettings();
+					}),
+			);
+
+		new Setting(containerEl).setName('Username').addText((text) =>
+			text
+				.setValue(this.plugin.settings.username)
+				.onChange(async (value) => {
+					this.plugin.settings.username = value.trim();
+					await this.plugin.saveSettings();
+				}),
+		);
+
+		new Setting(containerEl)
+			.setName('Password')
+			.setDesc('Saved in plain text in this plugin\'s data.json.')
+			.addText((text) => {
+				text.inputEl.type = 'password';
+				text.setValue(this.plugin.settings.password).onChange(
+					async (value) => {
+						this.plugin.settings.password = value;
+						await this.plugin.saveSettings();
+					},
+				);
+			});
+	}
+}
