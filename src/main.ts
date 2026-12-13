@@ -1,7 +1,13 @@
-import { Notice, Plugin, TFile } from 'obsidian';
+import { Notice, Plugin } from 'obsidian';
+import { defaultDeviceName } from './device';
 import { describeError, SettingsError } from './errors';
-import { listVaultFolders, uploadFile } from './remote';
+import { listVaultFolders } from './remote';
 import { DEFAULT_SETTINGS, ObsyncSettings, ObsyncSettingTab } from './settings';
+import { runSync, SyncAbortedError } from './sync/engine';
+import { sha256 } from './sync/hash';
+import { ObsidianFs } from './sync/obsidian-local';
+import { openStateStore } from './sync/state';
+import { summarize } from './sync/summary';
 import { checkServerUrl, encodePath } from './url';
 import { WebDavClient } from './webdav/client';
 import { obsidianTransport } from './webdav/obsidian-transport';
@@ -11,21 +17,21 @@ const REMOTE_ROOT = 'obsidian';
 
 export default class ObsyncPlugin extends Plugin {
 	settings!: ObsyncSettings;
+	private syncing = false;
+	private statusEl?: HTMLElement;
 
 	async onload() {
 		await this.loadSettings();
 		this.addSettingTab(new ObsyncSettingTab(this.app, this));
 
+		this.addRibbonIcon('refresh-cw', 'Obsync: sync now', () => void this.syncNow());
 		this.addCommand({
-			id: 'upload-current-file',
-			name: 'Upload current file to the server',
-			checkCallback: (checking) => {
-				const file = this.app.workspace.getActiveFile();
-				if (!file) return false;
-				if (!checking) void this.uploadCurrentFile(file);
-				return true;
-			},
+			id: 'sync-now',
+			name: 'Sync now',
+			callback: () => void this.syncNow(),
 		});
+		// The status bar exists on desktop only.
+		this.statusEl = this.addStatusBarItem();
 	}
 
 	/**
@@ -61,14 +67,49 @@ export default class ObsyncPlugin extends Plugin {
 		}
 	}
 
-	private async uploadCurrentFile(file: TFile) {
+	/**
+	 * One state database per (this local vault, server, remote folder), so pointing the
+	 * vault at another folder never reuses records meant for a different one.
+	 * Stage 5 switches this to the vault id from .vault.json.
+	 */
+	private async stateDbName(): Promise<string> {
+		const appId = (this.app as unknown as { appId?: string }).appId ?? this.app.vault.getName();
+		const key = `${appId}\n${this.settings.serverUrl}\n${this.settings.remoteVault}`;
+		const hash = await sha256(new TextEncoder().encode(key).buffer);
+		return `obsync-state-${hash.slice(0, 16)}`;
+	}
+
+	async syncNow(): Promise<void> {
+		if (this.syncing) {
+			new Notice('Obsync: a sync is already running.');
+			return;
+		}
+		this.syncing = true;
+		this.statusEl?.setText('Obsync: syncing…');
 		try {
 			const client = this.createClient('vault');
-			const data = await this.app.vault.readBinary(file);
-			await uploadFile(client, file.path, data);
-			new Notice(`Uploaded ${file.path}`);
+			const state = await openStateStore(await this.stateDbName());
+			try {
+				const result = await runSync({
+					local: new ObsidianFs(this.app.vault),
+					client,
+					state,
+					deviceName: this.settings.deviceName || defaultDeviceName(),
+				});
+				const summary = summarize(result);
+				new Notice(`Obsync: ${summary}`, result.errors.length ? 0 : undefined);
+				this.statusEl?.setText(
+					`Obsync: ${result.errors.length ? 'errors' : 'synced'} ${new Date().toLocaleTimeString()}`,
+				);
+			} finally {
+				state.close();
+			}
 		} catch (e) {
-			new Notice(`Obsync: upload failed. ${describeError(e)}`);
+			const message = e instanceof SyncAbortedError ? e.message : describeError(e);
+			new Notice(`Obsync: sync stopped. ${message}`, 0);
+			this.statusEl?.setText('Obsync: sync failed');
+		} finally {
+			this.syncing = false;
 		}
 	}
 

@@ -1,4 +1,5 @@
 import { App, PluginSettingTab, Setting } from 'obsidian';
+import { defaultDeviceName } from './device';
 import type ObsyncPlugin from './main';
 import { normalizeServerUrl } from './url';
 
@@ -14,6 +15,8 @@ export interface ObsyncSettings {
 	 * stage 5 replaces this with a picker that also checks .vault.json.
 	 */
 	remoteVault: string;
+	/** Used in conflict file names; empty = a default from the platform (iPad, Windows, ...). */
+	deviceName: string;
 }
 
 export const DEFAULT_SETTINGS: ObsyncSettings = {
@@ -21,6 +24,7 @@ export const DEFAULT_SETTINGS: ObsyncSettings = {
 	username: '',
 	password: '',
 	remoteVault: '',
+	deviceName: '',
 };
 
 export class ObsyncSettingTab extends PluginSettingTab {
@@ -93,6 +97,21 @@ export class ObsyncSettingTab extends PluginSettingTab {
 					this.plugin.settings.remoteVault = value.trim().replace(/^\/+|\/+$/g, '');
 					await this.plugin.saveSettings();
 				}),
+			);
+
+		new Setting(containerEl).setName('This device').setHeading();
+
+		new Setting(containerEl)
+			.setName('Device name')
+			.setDesc('Appears in the names of conflict copies made on this device.')
+			.addText((text) =>
+				text
+					.setPlaceholder(defaultDeviceName())
+					.setValue(this.plugin.settings.deviceName)
+					.onChange(async (value) => {
+						this.plugin.settings.deviceName = value.trim();
+						await this.plugin.saveSettings();
+					}),
 			);
 	}
 }

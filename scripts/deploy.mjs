@@ -17,6 +17,18 @@ export function deploy() {
 		}
 		const enabled = join(obsidianDir, 'community-plugins.json');
 		if (!existsSync(enabled)) writeFileSync(enabled, JSON.stringify([PLUGIN_ID]));
+		// First deploy only: point the plugin at the local test server (npm run server).
+		const settings = join(pluginDir, 'data.json');
+		if (!existsSync(settings)) {
+			writeFileSync(settings, JSON.stringify({
+				serverUrl: 'http://127.0.0.1:8080',
+				username: 'test',
+				password: 'test',
+				remoteVault: 'dev-test',
+				deviceName: vault.split('/').pop(),
+			}, null, '\t'));
+		}
+		mkdirSync('dev/remote/obsidian/dev-test', { recursive: true });
 		const welcome = join(vault, 'Welcome.md');
 		if (!existsSync(welcome)) writeFileSync(welcome, `# ${vault}\n\nTest vault for ${PLUGIN_ID}.\n`);
 	}

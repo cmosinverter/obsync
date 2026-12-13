@@ -18,7 +18,9 @@ export function describeError(e: unknown): string {
 			case 403:
 				return `No permission for ${e.path || 'the shared folder'}.`;
 			case 404:
-				return `Not found on the server: ${e.path || '/'}`;
+				return e.path
+					? `Not found on the server: ${e.path}`
+					: 'The remote vault folder does not exist on the server. Check the Obsync settings.';
 			case 405:
 				// Synology answers 405 to PROPFIND on a shared folder the account cannot access.
 				return e.method === 'PROPFIND'

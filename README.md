@@ -35,12 +35,12 @@ npm run server    # local WebDAV server: http://127.0.0.1:8080/obsidian/  user t
 First time in Obsidian: "Open folder as vault" → `dev/vault-a`, then Settings → Community plugins →
 turn off Restricted mode → enable **Obsync**. After a rebuild, reload the plugin (toggle it off/on) or restart Obsidian.
 
-## Trying the WebDAV client (stage 2)
+## Trying sync locally
 
-- Desktop, against the local server: run `npm run server`, then in Obsync settings use
-  server `http://127.0.0.1:8080`, user `test`, password `test`. Create a folder under `dev/remote/obsidian/`
-  (e.g. `vault-a`), press **Test** to list it, type it as the remote vault folder, then run the command
-  "Obsync: Upload current file to the server" on an open note.
-- Against the NAS: server `https://<DDNS domain>:5006` (not the LAN IP: the certificate would not match).
-  The remote vault folder must already exist under `/obsidian/`.
-- Plain HTTP is refused except to 127.0.0.1 / localhost.
+1. `npm run server`, then `npm run build`. The first deploy writes settings into both test vaults:
+   server `http://127.0.0.1:8080`, user/password `test`, remote folder `dev-test` (`dev/remote/obsidian/dev-test/`).
+2. Open `dev/vault-a` and `dev/vault-b` in Obsidian (two windows), enable Obsync in each.
+3. Edit, add, delete or rename notes in one vault, press the sync button (ribbon) there, then in the other.
+
+Against the NAS: server `https://webdav.<DDNS domain>` (DSM reverse proxy on 443, which forwards to WebDAV on 5006).
+The remote vault folder must already exist under `/obsidian/`. Plain HTTP is refused except to 127.0.0.1 / localhost.

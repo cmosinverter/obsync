@@ -22,6 +22,7 @@
 		"esbuild": "^0.28.2",
 		"eslint": "^9.39.4",
 		"eslint-plugin-obsidianmd": "^0.4.0",
+		"fake-indexeddb": "^6.2.9",
 		"globals": "^17.6.0",
 		"jiti": "^2.6.1",
 		"jsdom": "^31.3.0",

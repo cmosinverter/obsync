@@ -11,6 +11,10 @@ describe('describeError', () => {
 		expect(describeError(new WebDavError('PROPFIND', '', 405))).toMatch(/cannot access/);
 	});
 
+	it('explains a 404 on the base folder as a missing remote vault folder', () => {
+		expect(describeError(new WebDavError('PROPFIND', '', 404))).toMatch(/remote vault folder/);
+	});
+
 	it('passes settings problems through unchanged', () => {
 		expect(describeError(new SettingsError('Enter a username.'))).toBe('Enter a username.');
 	});
