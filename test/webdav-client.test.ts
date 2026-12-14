@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, inject, it } from 'vitest';
 import { WebDavClient, WebDavError } from '../src/webdav/client';
 import { fetchTransport } from './helpers/fetch-transport';
+import { withoutHttpCache } from '../src/webdav/no-cache';
 
 const text = (buf: ArrayBuffer) => new TextDecoder().decode(buf);
 
@@ -119,5 +120,22 @@ describe('WebDavClient', () => {
 			transport: fetchTransport,
 		});
 		await expect(bad.list('')).rejects.toMatchObject({ status: 401 });
+	});
+
+	it('works when every request carries the cache-busting query (the server ignores it)', async () => {
+		const busted = new WebDavClient({
+			baseUrl: `${inject('webdavRoot')}/obsidian/t${n}`,
+			username: 'test',
+			password: 'test',
+			transport: (r) => fetchTransport(withoutHttpCache(r)),
+		});
+		await busted.ensureDir('d');
+		await busted.put('d/中文.md', 'x');
+		expect(text(await busted.get('d/中文.md'))).toBe('x');
+		expect((await busted.list('d')).map((e) => e.path)).toEqual(['d/中文.md']);
+		await busted.move('d/中文.md', 'd/b.md', { overwrite: true });
+		expect(await busted.stat('d/b.md')).toMatchObject({ path: 'd/b.md' });
+		await busted.delete('d');
+		expect(await busted.stat('d')).toBeNull();
 	});
 });

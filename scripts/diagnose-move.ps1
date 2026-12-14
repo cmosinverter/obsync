@@ -85,6 +85,30 @@ function Test-Base([string]$root, [bool]$insecure, [string]$name) {
     Show "MOVE .sync/tmp/u2 -> up2.md (Overwrite: T)" (Invoke-Dav $root $insecure "MOVE" "${dir}.sync/tmp/u2" ((& $dest "up2.md") + @("-H", "Overwrite: T"))) "201"
     Show "MOVE up2.md -> trash/run1/up2.md (plain folder, Overwrite: T)" (Invoke-Dav $root $insecure "MOVE" "${dir}up2.md" ((& $dest "trash/run1/up2.md") + @("-H", "Overwrite: T"))) "201"
 
+    # The iOS HTTP cache adds If-None-Match with a cached ETag; does that alone cause the 412?
+    & $put "c1.md" | Out-Null
+    Invoke-Dav $root $insecure "PROPFIND" "${dir}c1.md" @("-H", "Depth: 0") | Out-Null
+    $etag = ""
+    $m = [regex]::Match((Get-Content $body -Raw), "getetag>([^<]+)<")
+    if ($m.Success) { $etag = $m.Groups[1].Value }
+    Write-Host "       ETag of c1.md: $etag"
+    Show "MOVE c1 -> .sync/trash/run1/c1 with If-None-Match: <its ETag>" (Invoke-Dav $root $insecure "MOVE" "${dir}c1.md" ((& $dest ".sync/trash/run1/c1.md") + @("-H", "Overwrite: T", "-H", "If-None-Match: $etag"))) "412"
+
+    # The fix: a unique query on every request. The server must ignore it.
+    $q = "?obsync=diag" + [guid]::NewGuid().ToString("N").Substring(0, 6)
+    Show "PUT q1.md$q" (Invoke-Dav $root $insecure "PUT" "${dir}q1.md$q" @("-T", $src, "-H", "Cache-Control: no-store")) "201"
+    Show "GET q1.md$q" (Invoke-Dav $root $insecure "GET" "${dir}q1.md$q") "200"
+    Show "PROPFIND q1.md$q (Depth 0)" (Invoke-Dav $root $insecure "PROPFIND" "${dir}q1.md$q" @("-H", "Depth: 0")) "207"
+    Show "MOVE q1.md$q -> .sync/trash/run1/q1.md" (Invoke-Dav $root $insecure "MOVE" "${dir}q1.md$q" ((& $dest ".sync/trash/run1/q1.md") + @("-H", "Overwrite: T"))) "201"
+    Show "  -> .sync/trash/run1/q1.md exists (no query in the name)" (Invoke-Dav $root $insecure "GET" "${dir}.sync/trash/run1/q1.md") "200"
+    Show "MKCOL qdir/$q" (Invoke-Dav $root $insecure "MKCOL" "${dir}qdir/$q") "201"
+    Show "PROPFIND qdir/$q (Depth 1)" (Invoke-Dav $root $insecure "PROPFIND" "${dir}qdir/$q" @("-H", "Depth: 1")) "207"
+    Show "DELETE qdir/$q" (Invoke-Dav $root $insecure "DELETE" "${dir}qdir/$q") "20?"
+    Invoke-Dav $root $insecure "PROPFIND" $dir @("-H", "Depth: 1") | Out-Null
+    $stray = ([regex]::Matches((Get-Content $body -Raw), "href>([^<]+)<") | ForEach-Object { [uri]::UnescapeDataString($_.Groups[1].Value) }) -match "obsync="
+    if ($stray) { Write-Host "[FAIL] files named after the query exist: $($stray -join ', ')" }
+    else { Write-Host "[ok  ] no file or folder name contains the query" }
+
     Show "DELETE test folder" (Invoke-Dav $root $insecure "DELETE" $dir) "20?"
 }
 
