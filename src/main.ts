@@ -1,4 +1,7 @@
-import { FuzzySuggestModal, Modal, Notice, Plugin, Setting, TFolder } from 'obsidian';
+import { FuzzySuggestModal, Modal, Notice, Plugin, Setting, TAbstractFile, TFolder } from 'obsidian';
+import { AutoSync, type SyncReason } from './auto-sync';
+import { makeExcluder } from './sync/exclude';
+import { adoptFolder, checkVaultIdentity, createVault } from './sync/vault-identity';
 import { runSelfTest } from './selftest';
 import { formatDiagnostics, runMoveDiagnostics } from './diagnose';
 import { defaultDeviceName } from './device';
@@ -12,11 +15,17 @@ import { loadConflict, resolveConflict, type Resolution } from './sync/resolve';
 import { ConflictModal } from './ui/conflict-modal';
 import { sha256 } from './sync/hash';
 import { ObsidianFs } from './sync/obsidian-local';
-import { openStateStore } from './sync/state';
+import { deleteStateStore, openStateStore } from './sync/state';
 import { summarize } from './sync/summary';
 import { checkServerUrl, encodePath } from './url';
 import { WebDavClient } from './webdav/client';
 import { obsidianTransport, obsidianTransportPlain } from './webdav/obsidian-transport';
+
+/** The part of Obsidian's SecretStorage (1.11.4+) this plugin uses. */
+interface SecretStore {
+	getSecret(id: string): string | null;
+	setSecret(id: string, secret: string): void;
+}
 
 /** The NAS shared folder; every folder directly under it is one vault. */
 const REMOTE_ROOT = 'obsidian';
@@ -29,6 +38,9 @@ export default class ObsyncPlugin extends Plugin {
 	/** Conflicts found by the last sync and not resolved since. */
 	pendingConflicts: string[] = [];
 	private statusEl?: HTMLElement;
+	private auto?: AutoSync;
+	/** The last message an automatic sync showed, so the same problem isn't shown every few minutes. */
+	private lastAutoMessage = '';
 
 	async onload() {
 		await this.loadSettings();
@@ -62,6 +74,69 @@ export default class ObsyncPlugin extends Plugin {
 		});
 		// The status bar exists on desktop only.
 		this.statusEl = this.addStatusBarItem();
+
+		this.app.workspace.onLayoutReady(() => {
+			const auto = new AutoSync(
+				{ sync: (reason) => this.syncNow({ auto: reason }), isBusy: () => this.syncing },
+				this.autoSettings(),
+			);
+			this.auto = auto;
+			auto.start();
+			this.register(() => auto.stop());
+			// Registered only now: while the vault loads, Obsidian reports every file as created.
+			const changed = (file: TAbstractFile) => {
+				if (!makeExcluder(this.settings.excludePatterns)(file.path)) auto.noteLocalChange();
+			};
+			this.registerEvent(this.app.vault.on('create', changed));
+			this.registerEvent(this.app.vault.on('modify', changed));
+			this.registerEvent(this.app.vault.on('delete', changed));
+			this.registerEvent(this.app.vault.on('rename', changed));
+			this.registerDomEvent(document, 'visibilitychange', () => {
+				if (document.visibilityState === 'visible') auto.noteResumed();
+			});
+		});
+	}
+
+	private autoSettings() {
+		return {
+			onOpen: this.settings.syncOnOpen,
+			intervalMinutes: this.settings.syncIntervalMinutes,
+			afterEditSeconds: this.settings.syncAfterEditSeconds,
+		};
+	}
+
+	/** Obsidian's secret storage, from 1.11.4; older versions keep the password in data.json. */
+	private get secrets(): SecretStore | undefined {
+		return (this.app as unknown as { secretStorage?: SecretStore }).secretStorage;
+	}
+
+	hasSecretStorage(): boolean {
+		return this.secrets !== undefined;
+	}
+
+	private get secretId(): string {
+		const appId = (this.app as unknown as { appId?: string }).appId ?? this.app.vault.getName();
+		return `obsync-password-${appId.toLowerCase().replace(/[^a-z0-9-]/g, '-')}`;
+	}
+
+	get password(): string {
+		const secrets = this.secrets;
+		if (secrets) return secrets.getSecret(this.secretId) ?? '';
+		return this.settings.password;
+	}
+
+	async setPassword(value: string): Promise<void> {
+		const secrets = this.secrets;
+		if (secrets) {
+			secrets.setSecret(this.secretId, value);
+			if (this.settings.password) {
+				this.settings.password = '';
+				await this.saveSettings();
+			}
+			return;
+		}
+		this.settings.password = value;
+		await this.saveSettings();
 	}
 
 	/**
@@ -69,7 +144,8 @@ export default class ObsyncPlugin extends Plugin {
 	 * Throws a SettingsError whose message tells the user what to fix in the settings.
 	 */
 	createClient(scope: 'root' | 'vault', plain = false, subdir?: string): WebDavClient {
-		const { serverUrl, username, password, remoteVault } = this.settings;
+		const { serverUrl, username, remoteVault } = this.settings;
+		const password = this.password;
 		const urlProblem = checkServerUrl(serverUrl);
 		if (urlProblem) throw new SettingsError(urlProblem);
 		if (!username) throw new SettingsError('Enter a username in the Obsync settings.');
@@ -100,23 +176,99 @@ export default class ObsyncPlugin extends Plugin {
 	}
 
 	/**
-	 * One state database per (this local vault, server, remote folder), so pointing the
-	 * vault at another folder never reuses records meant for a different one.
-	 * Stage 5 switches this to the vault id from .vault.json.
+	 * One state database per (this local vault, remote vault id), so pointing the vault at
+	 * another remote vault never reuses records meant for a different one, while the same
+	 * vault reached through another URL (LAN or outside) keeps its records.
 	 */
-	private async stateDbName(): Promise<string> {
+	private async stateDbName(vaultId: string): Promise<string> {
+		const appId = (this.app as unknown as { appId?: string }).appId ?? this.app.vault.getName();
+		const hash = await sha256(new TextEncoder().encode(`${appId}\n${vaultId}`).buffer);
+		return `obsync-state-${hash.slice(0, 16)}`;
+	}
+
+	/** Where 0.4 and earlier kept the records: per server URL and folder name. */
+	private async legacyStateDbName(): Promise<string> {
 		const appId = (this.app as unknown as { appId?: string }).appId ?? this.app.vault.getName();
 		const key = `${appId}\n${this.settings.serverUrl}\n${this.settings.remoteVault}`;
 		const hash = await sha256(new TextEncoder().encode(key).buffer);
 		return `obsync-state-${hash.slice(0, 16)}`;
 	}
 
-	async syncNow(options: { dryRun?: boolean } = {}): Promise<void> {
+	/**
+	 * Makes sure the remote folder is the vault this one is linked to. A vault set up before
+	 * .vault.json existed gets linked to its folder now, keeping its sync records.
+	 */
+	private async ensureLinked(client: WebDavClient): Promise<string> {
+		if (this.settings.vaultId) {
+			await checkVaultIdentity(client, this.settings.vaultId);
+			return this.settings.vaultId;
+		}
+		const info = await adoptFolder(client, this.settings.remoteVault, this.deviceName(), new Date());
+		const legacy = await this.legacyStateDbName();
+		const from = await openStateStore(legacy);
+		const to = await openStateStore(await this.stateDbName(info.id));
+		try {
+			for (const record of (await from.loadAll()).values()) await to.put(record);
+		} finally {
+			from.close();
+			to.close();
+		}
+		await deleteStateStore(legacy).catch(() => undefined);
+		this.settings.vaultId = info.id;
+		await this.saveSettings();
+		return info.id;
+	}
+
+	private deviceName(): string {
+		return this.settings.deviceName || defaultDeviceName();
+	}
+
+	/** Lets the user pick a remote vault folder or create one, and links this vault to it. */
+	async chooseRemoteVault(onDone: () => void): Promise<void> {
+		let root: WebDavClient;
+		let folders: string[];
+		try {
+			root = this.createClient('root');
+			folders = await listVaultFolders(root);
+		} catch (e) {
+			new Notice(`Obsync: ${describeError(e)}`);
+			return;
+		}
+		new VaultPicker(this, folders, async (choice) => {
+			try {
+				let name: string;
+				let id: string;
+				if (choice.kind === 'new') {
+					const info = await createVault(root, choice.name, this.deviceName(), new Date());
+					name = info.name;
+					id = info.id;
+				} else {
+					name = choice.name;
+					id = (await adoptFolder(this.createClient('root', false, name), name, this.deviceName(), new Date())).id;
+				}
+				this.settings.remoteVault = name;
+				this.settings.vaultId = id;
+				this.pendingConflicts = [];
+				await this.saveSettings();
+				new Notice(`Obsync: this vault now syncs with /${REMOTE_ROOT}/${name}/. The first sync compares both sides and deletes nothing.`);
+			} catch (e) {
+				new Notice(`Obsync: ${describeError(e)}`, 0);
+			}
+			onDone();
+		}).open();
+	}
+
+	async syncNow(options: { dryRun?: boolean; auto?: SyncReason } = {}): Promise<void> {
+		const auto = options.auto;
+		if (auto) {
+			// Automatic syncs stay out of the way: not before setup, not as dry runs.
+			if (!this.settings.serverUrl || !this.settings.remoteVault || this.settings.dryRun || this.syncing) return;
+		}
 		if (this.syncing) {
 			new Notice('Obsync: a sync is already running.');
 			return;
 		}
-		const dryRun = options.dryRun ?? this.settings.dryRun;
+		const dryRun = auto ? false : (options.dryRun ?? this.settings.dryRun);
 		this.syncing = true;
 		this.statusEl?.setText(dryRun ? 'Obsync: previewing…' : 'Obsync: syncing…');
 		const startedAt = new Date();
@@ -129,19 +281,24 @@ export default class ObsyncPlugin extends Plugin {
 					deviceId: this.settings.deviceId,
 					deleteLimits: { percent: this.settings.deletePercent, count: this.settings.deleteCount },
 					confirmDeletes: (info) => confirmDeletes(this.app, info),
+					exclude: makeExcluder(this.settings.excludePatterns),
 				}),
 			);
 		} catch (e) {
 			outcome = e instanceof Error ? e : new Error(String(e));
 		} finally {
 			this.syncing = false;
+			this.auto?.noteSynced();
 		}
-		await this.writeLog(outcome, startedAt, dryRun);
+		// Automatic syncs that found nothing to do would only fill the log.
+		if (!(auto && !(outcome instanceof Error) && outcome.actions.length === 0)) {
+			await this.writeLog(outcome, startedAt, dryRun);
+		}
 
 		if (outcome instanceof Error) {
 			const message = outcome instanceof SyncAbortedError ? outcome.message : describeError(outcome);
 			this.lastSyncStatus = `${new Date().toLocaleString()}: sync stopped. ${message}`;
-			new Notice(`Obsync: sync stopped. ${message}`, 0);
+			this.notify(`Obsync: sync stopped. ${message}`, true, auto);
 			this.statusEl?.setText('Obsync: sync failed');
 			return;
 		}
@@ -159,8 +316,26 @@ export default class ObsyncPlugin extends Plugin {
 		}
 		this.lastSyncStatus = `${new Date().toLocaleString()}: ${summary}`;
 		const sticky = outcome.errors.length > 0 || outcome.conflicts.length > 0;
-		new Notice(`Obsync: ${summary}`, sticky ? 0 : undefined);
+		this.notify(`Obsync: ${summary}`, sticky, auto);
 		this.statusEl?.setText(`Obsync: ${sticky ? 'needs attention' : 'synced'} ${new Date().toLocaleTimeString()}`);
+	}
+
+	/**
+	 * Manual syncs always report; automatic ones only report problems, and the same
+	 * problem only once in a row.
+	 */
+	private notify(message: string, problem: boolean, auto: SyncReason | undefined) {
+		if (!auto) {
+			new Notice(message, problem ? 0 : undefined);
+			return;
+		}
+		if (!problem) {
+			this.lastAutoMessage = '';
+			return;
+		}
+		if (message === this.lastAutoMessage) return;
+		this.lastAutoMessage = message;
+		new Notice(message, 10_000);
 	}
 
 	/** Appends this run to today's file in _sync-log/; never fails the sync. */
@@ -186,13 +361,14 @@ export default class ObsyncPlugin extends Plugin {
 	/** Runs fn with everything a sync step needs; closes the state database afterwards. */
 	private async withContext<T>(fn: (ctx: SyncContext) => Promise<T>): Promise<T> {
 		const client = this.createClient('vault');
-		const state = await openStateStore(await this.stateDbName());
+		const vaultId = await this.ensureLinked(client);
+		const state = await openStateStore(await this.stateDbName(vaultId));
 		try {
 			return await fn({
 				local: new ObsidianFs(this.app.vault),
 				client,
 				state,
-				deviceName: this.settings.deviceName || defaultDeviceName(),
+				deviceName: this.deviceName(),
 			});
 		} finally {
 			state.close();
@@ -292,6 +468,10 @@ export default class ObsyncPlugin extends Plugin {
 			DEFAULT_SETTINGS,
 			(await this.loadData()) as Partial<ObsyncSettings>,
 		);
+		// Before secret storage: move a password kept in data.json into it.
+		if (this.hasSecretStorage() && this.settings.password) {
+			await this.setPassword(this.settings.password);
+		}
 		if (!this.settings.deviceId) {
 			this.settings.deviceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 			await this.saveSettings();
@@ -300,6 +480,7 @@ export default class ObsyncPlugin extends Plugin {
 
 	async saveSettings() {
 		await this.saveData(this.settings);
+		this.auto?.update(this.autoSettings());
 	}
 }
 
@@ -336,6 +517,68 @@ class TextModal extends Modal {
 				await navigator.clipboard.writeText(this.text);
 				b.setButtonText('Copied');
 			}),
+		);
+	}
+
+	onClose(): void {
+		this.contentEl.empty();
+	}
+}
+
+type VaultChoice = { kind: 'existing'; name: string } | { kind: 'new'; name: string };
+
+/** The vault folders on the server, plus "New vault…". */
+class VaultPicker extends FuzzySuggestModal<VaultChoice | 'new'> {
+	constructor(
+		private readonly plugin: ObsyncPlugin,
+		private readonly folders: string[],
+		private readonly onChoose: (choice: VaultChoice) => Promise<void>,
+	) {
+		super(plugin.app);
+		this.setPlaceholder('Choose the remote vault this vault syncs with');
+	}
+
+	getItems(): (VaultChoice | 'new')[] {
+		return ['new', ...this.folders.map((name): VaultChoice => ({ kind: 'existing', name }))];
+	}
+
+	getItemText(item: VaultChoice | 'new'): string {
+		return item === 'new' ? '+ New vault…' : item.name;
+	}
+
+	onChooseItem(item: VaultChoice | 'new'): void {
+		if (item !== 'new') {
+			void this.onChoose(item);
+			return;
+		}
+		new NameModal(this.plugin, (name) => void this.onChoose({ kind: 'new', name })).open();
+	}
+}
+
+/** Asks for the name of a new remote vault. */
+class NameModal extends Modal {
+	private name = '';
+
+	constructor(
+		plugin: ObsyncPlugin,
+		private readonly onSubmit: (name: string) => void,
+	) {
+		super(plugin.app);
+	}
+
+	onOpen(): void {
+		this.titleEl.setText('New remote vault');
+		new Setting(this.contentEl)
+			.setName('Folder name on the server')
+			.addText((t) => t.onChange((v) => (this.name = v)));
+		new Setting(this.contentEl).addButton((b) =>
+			b
+				.setButtonText('Create')
+				.setCta()
+				.onClick(() => {
+					this.close();
+					this.onSubmit(this.name);
+				}),
 		);
 	}
 

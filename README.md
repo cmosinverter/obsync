@@ -43,4 +43,11 @@ turn off Restricted mode → enable **Obsync**. After a rebuild, reload the plug
 3. Edit, add, delete or rename notes in one vault, press the sync button (ribbon) there, then in the other.
 
 Against the NAS: server `https://webdav.<DDNS domain>` (DSM reverse proxy on 443, which forwards to WebDAV on 5006).
-The remote vault folder must already exist under `/obsidian/`. Plain HTTP is refused except to 127.0.0.1 / localhost.
+Plain HTTP is refused except to 127.0.0.1 / localhost.
+
+In the settings, **Remote vault → Choose…** lists the folders under `/obsidian/` and offers **+ New vault…**.
+Each remote vault folder holds a `.vault.json` with its id; a sync stops if the folder no longer holds the vault
+this one is linked to. Automatic sync (on open, every N minutes, after edits go quiet) and exclusion patterns are
+in the settings too. On Obsidian 1.11.4+ the password is kept in Obsidian's secret storage, not in `data.json`.
+
+On a device, **Obsync: Run self-test** checks the whole sync flow against the server in temporary folders.

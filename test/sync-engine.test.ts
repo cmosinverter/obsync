@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, inject, it } from 'vitest';
 import { runSync, SyncAbortedError, type SyncOptions } from '../src/sync/engine';
 import { acquireLock, LOCK_PATH } from '../src/sync/lock';
+import { makeExcluder } from '../src/sync/exclude';
 import { openStateStore, type StateStore } from '../src/sync/state';
 import { WebDavClient } from '../src/webdav/client';
 import type { Transport } from '../src/webdav/transport';
@@ -226,6 +227,21 @@ describe('runSync safety', () => {
 		A.fs.remove('a.md');
 		await expect(A.sync()).rejects.toBeInstanceOf(SyncAbortedError);
 		expect(await client().stat(LOCK_PATH)).toBeNull();
+	});
+
+	it('leaves paths matching the exclusion patterns alone on both sides', async () => {
+		A.fs.set('a.md', 'x');
+		A.fs.set('Private/secret.md', 's');
+		await client().ensureDir('Private');
+		await client().put('Private/server-only.md', 'r');
+		const exclude = makeExcluder('Private/');
+		const result = await A.sync(undefined, { exclude });
+		expect(result.actions).toEqual([{ type: 'upload', path: 'a.md' }]);
+		expect(await client().stat('Private/secret.md')).toBeNull();
+		expect(A.fs.text('Private/server-only.md')).toBeUndefined();
+		// Removing the pattern later syncs them like new files, deleting nothing.
+		const later = await A.sync();
+		expect(later.actions.map((a) => a.type).sort()).toEqual(['download', 'upload']);
 	});
 
 	it('dry run plans everything and changes nothing anywhere', async () => {

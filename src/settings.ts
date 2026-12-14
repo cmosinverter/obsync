@@ -8,13 +8,19 @@ export interface ObsyncSettings {
 	/** WebDAV server root, e.g. https://nas.example.com:5006 */
 	serverUrl: string;
 	username: string;
-	/** Stored in plain text in data.json for now; see the plan's credentials section. */
+	/** Only used where Obsidian has no secret storage (before 1.11.4); see ObsyncPlugin.password. */
 	password: string;
-	/**
-	 * Folder under /obsidian/ this vault syncs with. Typed in by hand for now;
-	 * stage 5 replaces this with a picker that also checks .vault.json.
-	 */
+	/** Folder under /obsidian/ this vault syncs with; chosen in the settings. */
 	remoteVault: string;
+	/** The id in that folder's .vault.json; empty until linked (also after upgrading from 0.4). */
+	vaultId: string;
+	syncOnOpen: boolean;
+	/** Minutes; 0 = off. */
+	syncIntervalMinutes: number;
+	/** Sync once edits have been quiet this many seconds; 0 = off. */
+	syncAfterEditSeconds: number;
+	/** One pattern per line; see makeExcluder. */
+	excludePatterns: string;
 	/** Named in conflict dividers; empty = a default from the platform (iPad, Windows, ...). */
 	deviceName: string;
 	/** Random per installation, for the sync lock. Generated on first load. */
@@ -34,6 +40,11 @@ export const DEFAULT_SETTINGS: ObsyncSettings = {
 	username: '',
 	password: '',
 	remoteVault: '',
+	vaultId: '',
+	syncOnOpen: true,
+	syncIntervalMinutes: 10,
+	syncAfterEditSeconds: 60,
+	excludePatterns: '',
 	deviceName: '',
 	deviceId: '',
 	dryRun: false,
@@ -80,15 +91,16 @@ export class ObsyncSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName('Password')
-			.setDesc('Saved in plain text in this plugin\'s data.json.')
+			.setDesc(
+				this.plugin.hasSecretStorage()
+					? 'Kept in Obsidian\'s secret storage on this device, not in the plugin settings file.'
+					: 'Saved in plain text in this plugin\'s data.json (this Obsidian version has no secret storage).',
+			)
 			.addText((text) => {
 				text.inputEl.type = 'password';
-				text.setValue(this.plugin.settings.password).onChange(
-					async (value) => {
-						this.plugin.settings.password = value;
-						await this.plugin.saveSettings();
-					},
-				);
+				text.setValue(this.plugin.password).onChange(async (value) => {
+					await this.plugin.setPassword(value);
+				});
 			});
 
 		new Setting(containerEl).setName('Remote vault').setHeading();
@@ -104,13 +116,19 @@ export class ObsyncSettingTab extends PluginSettingTab {
 				}),
 			);
 
+		const { remoteVault, vaultId } = this.plugin.settings;
 		new Setting(containerEl)
-			.setName('Remote vault folder')
-			.setDesc('Name of the folder under /obsidian/ that this vault syncs with.')
-			.addText((text) =>
-				text.setValue(this.plugin.settings.remoteVault).onChange(async (value) => {
-					this.plugin.settings.remoteVault = value.trim().replace(/^\/+|\/+$/g, '');
-					await this.plugin.saveSettings();
+			.setName('Remote vault')
+			.setDesc(
+				remoteVault
+					? `This vault syncs with /obsidian/${remoteVault}/${vaultId ? '' : ' (linked on the next sync)'}.`
+					: 'Not chosen yet: choose an existing folder on the server, or create a new vault.',
+			)
+			.addButton((button) =>
+				button.setButtonText(remoteVault ? 'Change…' : 'Choose…').onClick(async () => {
+					button.setDisabled(true);
+					await this.plugin.chooseRemoteVault(() => this.display());
+					button.setDisabled(false);
 				}),
 			);
 
@@ -144,6 +162,48 @@ export class ObsyncSettingTab extends PluginSettingTab {
 					}),
 				);
 		}
+
+		new Setting(containerEl).setName('Automatic sync').setHeading();
+
+		new Setting(containerEl)
+			.setName('Sync when Obsidian opens')
+			.setDesc('A few seconds after start-up, and when you come back to the app after a minute or more.')
+			.addToggle((t) =>
+				t.setValue(this.plugin.settings.syncOnOpen).onChange(async (v) => {
+					this.plugin.settings.syncOnOpen = v;
+					await this.plugin.saveSettings();
+				}),
+			);
+		const autoNumber = (name: string, desc: string, key: 'syncIntervalMinutes' | 'syncAfterEditSeconds') =>
+			new Setting(containerEl)
+				.setName(name)
+				.setDesc(desc)
+				.addText((text) => {
+					text.inputEl.type = 'number';
+					text.setValue(String(this.plugin.settings[key])).onChange(async (value) => {
+						const n = Number(value);
+						if (!Number.isFinite(n) || n < 0) return;
+						this.plugin.settings[key] = n;
+						await this.plugin.saveSettings();
+					});
+				});
+		autoNumber('Sync every (minutes)', '0 turns it off. Only while Obsidian is open in the foreground.', 'syncIntervalMinutes');
+		autoNumber('Sync after editing stops (seconds)', 'Waits until you have not changed anything for this long. 0 turns it off.', 'syncAfterEditSeconds');
+
+		new Setting(containerEl).setName('Exclusions').setHeading();
+		new Setting(containerEl)
+			.setName('Do not sync')
+			.setDesc(
+				'One pattern per line. "Private/" is that folder at the vault root; "*.pdf" matches at any depth; "**" spans folders. ' +
+					'Matching files are left alone on both sides, never deleted. Dot files and folders are never synced.',
+			)
+			.addTextArea((area) => {
+				area.inputEl.rows = 5;
+				area.setPlaceholder('Private/\n*.mp4').setValue(this.plugin.settings.excludePatterns).onChange(async (v) => {
+					this.plugin.settings.excludePatterns = v;
+					await this.plugin.saveSettings();
+				});
+			});
 
 		new Setting(containerEl).setName('Safety').setHeading();
 

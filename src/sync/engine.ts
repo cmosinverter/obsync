@@ -1,5 +1,5 @@
 import type { RemoteEntry } from '../webdav/propfind';
-import { isExcluded } from './exclude';
+import { isExcluded, type Excluder } from './exclude';
 import { sha256 } from './hash';
 import { DEFAULT_DELETE_LIMITS, needsDeleteConfirmation, type DeleteLimits } from './delete-limit';
 import { acquireLock, type Lock } from './lock';
@@ -39,6 +39,8 @@ export interface SyncOptions extends SyncContext {
 	/** Random per installation, for the sync lock; defaults to deviceName. */
 	deviceId?: string;
 	lockTimeoutMs?: number;
+	/** Paths left alone on both sides; defaults to the built-in rules. */
+	exclude?: Excluder;
 }
 
 const LOCK_REFRESH_MS = 2 * 60_000;
@@ -74,10 +76,11 @@ async function syncLocked(ctx: SyncOptions, clock: () => number, lock: Lock | un
 	const { local, client, state } = ctx;
 	const trashDir = trashDirFor(new Date(clock()));
 
+	const excluded = ctx.exclude ?? isExcluded;
 	const prev = await state.loadAll();
-	const remote = await listRemoteFiles(client);
+	const remote = await listRemoteFiles(client, excluded);
 	const localFiles = new Map<string, LocalFile>();
-	for (const f of await local.list()) if (!isExcluded(f.path)) localFiles.set(f.path, f);
+	for (const f of await local.list()) if (!excluded(f.path)) localFiles.set(f.path, f);
 
 	for (const l of localFiles.values()) {
 		const p = prev.get(l.path);
@@ -90,7 +93,7 @@ async function syncLocked(ctx: SyncOptions, clock: () => number, lock: Lock | un
 		}
 	}
 
-	const actions = plan(localFiles, prev, remote);
+	const actions = plan(localFiles, prev, remote, excluded);
 	const result: SyncResult = { actions, errors: [], conflicts: [] };
 	if (ctx.dryRun) {
 		result.conflicts = actions.filter((a) => a.type === 'conflict').map((a) => a.path);
@@ -100,7 +103,7 @@ async function syncLocked(ctx: SyncOptions, clock: () => number, lock: Lock | un
 	const deleteInfo: DeleteInfo = {
 		local: actions.filter((a) => a.type === 'deleteLocal').map((a) => a.path),
 		remote: actions.filter((a) => a.type === 'deleteRemote').map((a) => a.path),
-		synced: [...prev.keys()].filter((p) => !isExcluded(p)).length,
+		synced: [...prev.keys()].filter((p) => !excluded(p)).length,
 	};
 	const emptiesASide =
 		(deleteInfo.local.length > 0 && deleteInfo.local.length === localFiles.size) ||

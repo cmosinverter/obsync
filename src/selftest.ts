@@ -2,7 +2,9 @@ import { SELFTEST_PREFIX } from './sync/exclude';
 import { runSync, SyncAbortedError, type SyncOptions, type SyncResult } from './sync/engine';
 import type { LocalFs } from './sync/local';
 import { acquireLock } from './sync/lock';
+import { makeExcluder } from './sync/exclude';
 import { MemoryFs } from './sync/memory-fs';
+import { adoptFolder, checkVaultIdentity, createVault } from './sync/vault-identity';
 import { PrefixedFs } from './sync/prefixed-fs';
 import { loadConflict, resolveConflict } from './sync/resolve';
 import { deleteStateStore, openStateStore, type StateStore } from './sync/state';
@@ -145,6 +147,27 @@ export async function runSelfTest(options: SelfTestOptions): Promise<DiagLine[]>
 			expect(localB.text('a.md') === merged, 'the other device did not get it');
 			const files = await localA.list();
 			expect(!files.some((f) => f.path.includes('conflict')), 'a conflict file was created');
+		});
+
+		lines.push({ text: 'Settings' });
+		await step('Exclusion patterns: excluded files stay put on both sides', async () => {
+			await localA.write('Private/secret.md', bytes('secret'));
+			const r = clean(await syncA({ exclude: makeExcluder('Private/') }), 'sync');
+			expect(!r.actions.some((a) => a.path.startsWith('Private/')), 'Private/ was synced');
+			expect((await remote.stat('Private/secret.md')) === null, 'Private/secret.md reached the server');
+			await localA.trash('Private/secret.md');
+		});
+		await step('Vault identity: new vault gets .vault.json; another vault’s id stops the sync', async () => {
+			const info = await createVault(remote, 'vault 中', 'self-test', new Date());
+			const vault = options.client(`${dir}/vault 中`);
+			expect((await checkVaultIdentity(vault, info.id)).id === info.id, 'own id refused');
+			await checkVaultIdentity(vault, 'not-this-one').then(
+				() => expect(false, 'a different id was accepted'),
+				(e) => expect(e instanceof SyncAbortedError, `wrong error: ${String(e)}`),
+			);
+			await remote.ensureDir('old folder');
+			const adopted = await adoptFolder(options.client(`${dir}/old folder`), 'old folder', 'self-test', new Date());
+			expect((await adoptFolder(options.client(`${dir}/old folder`), 'x', 'y', new Date())).id === adopted.id, 'adopting twice gave two ids');
 		});
 
 		lines.push({ text: 'Safety' });

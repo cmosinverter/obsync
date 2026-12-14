@@ -1,5 +1,5 @@
 import type { RemoteEntry } from '../webdav/propfind';
-import { isExcluded } from './exclude';
+import { isExcluded, type Excluder } from './exclude';
 import type { Action, LocalFile, SyncRecord } from './types';
 
 /** True when only a content hash can tell whether the local file changed since P. */
@@ -29,12 +29,13 @@ export function plan(
 	local: Map<string, LocalFile>,
 	prev: Map<string, SyncRecord>,
 	remote: Map<string, RemoteEntry>,
+	excluded: Excluder = isExcluded,
 ): Action[] {
 	const paths = new Set([...local.keys(), ...prev.keys(), ...remote.keys()]);
 	const actions: Action[] = [];
 
 	for (const path of [...paths].sort()) {
-		if (isExcluded(path)) continue;
+		if (excluded(path)) continue;
 		const l = local.get(path);
 		const p = prev.get(path);
 		const r = remote.get(path);

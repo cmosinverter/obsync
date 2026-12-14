@@ -21,7 +21,7 @@ describe('runSelfTest', () => {
 		});
 		const failed = lines.filter((l) => l.result !== undefined && l.result !== 'ok');
 		expect(failed).toEqual([]);
-		expect(lines.filter((l) => l.result === 'ok').length).toBeGreaterThanOrEqual(12);
+		expect(lines.filter((l) => l.result === 'ok').length).toBeGreaterThanOrEqual(15);
 		expect((await root.list('')).filter((e) => e.path.startsWith('_obsync-selftest-'))).toEqual([]);
 		expect(local.files.size).toBe(0);
 	});
