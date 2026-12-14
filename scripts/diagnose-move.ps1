@@ -87,6 +87,9 @@ function Test-Base([string]$root, [bool]$insecure, [string]$name) {
 
     # The iOS HTTP cache adds If-None-Match with a cached ETag; does that alone cause the 412?
     & $put "c1.md" | Out-Null
+    # Apache gives weak ETags (W/...) to files modified within the last second, and weak ETags
+    # never match for MOVE; files on a device are older, so wait for a strong ETag.
+    Start-Sleep -Seconds 2
     Invoke-Dav $root $insecure "PROPFIND" "${dir}c1.md" @("-H", "Depth: 0") | Out-Null
     $etag = ""
     $m = [regex]::Match((Get-Content $body -Raw), "getetag>([^<]+)<")

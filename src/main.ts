@@ -1,4 +1,5 @@
-import { FuzzySuggestModal, Notice, Plugin } from 'obsidian';
+import { FuzzySuggestModal, Modal, Notice, Plugin, Setting } from 'obsidian';
+import { formatDiagnostics, runMoveDiagnostics } from './diagnose';
 import { defaultDeviceName } from './device';
 import { describeError, SettingsError } from './errors';
 import { listVaultFolders } from './remote';
@@ -12,7 +13,7 @@ import { openStateStore } from './sync/state';
 import { summarize } from './sync/summary';
 import { checkServerUrl, encodePath } from './url';
 import { WebDavClient } from './webdav/client';
-import { obsidianTransport } from './webdav/obsidian-transport';
+import { obsidianTransport, obsidianTransportPlain } from './webdav/obsidian-transport';
 
 /** The NAS shared folder; every folder directly under it is one vault. */
 const REMOTE_ROOT = 'obsidian';
@@ -41,6 +42,11 @@ export default class ObsyncPlugin extends Plugin {
 			name: 'Resolve conflicts',
 			callback: () => this.chooseConflict(),
 		});
+		this.addCommand({
+			id: 'diagnose-server',
+			name: 'Diagnose server (tries moves in a temporary folder)',
+			callback: () => void this.diagnoseServer(),
+		});
 		// The status bar exists on desktop only.
 		this.statusEl = this.addStatusBarItem();
 	}
@@ -49,7 +55,7 @@ export default class ObsyncPlugin extends Plugin {
 	 * A client rooted at the shared folder (no vault) or at the bound vault folder.
 	 * Throws a SettingsError whose message tells the user what to fix in the settings.
 	 */
-	createClient(scope: 'root' | 'vault'): WebDavClient {
+	createClient(scope: 'root' | 'vault', plain = false): WebDavClient {
 		const { serverUrl, username, password, remoteVault } = this.settings;
 		const urlProblem = checkServerUrl(serverUrl);
 		if (urlProblem) throw new SettingsError(urlProblem);
@@ -59,7 +65,8 @@ export default class ObsyncPlugin extends Plugin {
 			if (!remoteVault) throw new SettingsError('Choose a remote vault folder in the Obsync settings.');
 			baseUrl += `/${encodePath(remoteVault)}`;
 		}
-		return new WebDavClient({ baseUrl, username, password, transport: obsidianTransport });
+		const transport = plain ? obsidianTransportPlain : obsidianTransport;
+		return new WebDavClient({ baseUrl, username, password, transport });
 	}
 
 	/** Lists the vault folders on the server; shows the result in a notice. */
@@ -177,6 +184,22 @@ export default class ObsyncPlugin extends Plugin {
 		}
 	}
 
+	/** Runs the move diagnostics against the server and shows the results. */
+	async diagnoseServer(): Promise<void> {
+		const notice = new Notice('Obsync: diagnosing the server, about 20 seconds…', 0);
+		try {
+			const lines = await runMoveDiagnostics({
+				plain: this.createClient('root', true),
+				noCache: this.createClient('root'),
+			});
+			new TextModal(this.app, 'Obsync server diagnostics', formatDiagnostics(lines)).open();
+		} catch (e) {
+			new Notice(`Obsync: diagnostics failed. ${describeError(e)}`, 0);
+		} finally {
+			notice.hide();
+		}
+	}
+
 	async loadSettings() {
 		this.settings = Object.assign(
 			{},
@@ -206,5 +229,27 @@ class ConflictPicker extends FuzzySuggestModal<string> {
 
 	onChooseItem(path: string): void {
 		void this.plugin.openConflict(path);
+	}
+}
+
+/** Shows text the user can copy. */
+class TextModal extends Modal {
+	constructor(app: ObsyncPlugin['app'], private readonly heading: string, private readonly text: string) {
+		super(app);
+	}
+
+	onOpen(): void {
+		this.titleEl.setText(this.heading);
+		this.contentEl.createEl('pre', { cls: 'obsync-merge-reference', text: this.text });
+		new Setting(this.contentEl).addButton((b) =>
+			b.setButtonText('Copy').onClick(async () => {
+				await navigator.clipboard.writeText(this.text);
+				b.setButtonText('Copied');
+			}),
+		);
+	}
+
+	onClose(): void {
+		this.contentEl.empty();
 	}
 }
