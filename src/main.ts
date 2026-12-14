@@ -18,6 +18,8 @@ const REMOTE_ROOT = 'obsidian';
 export default class ObsyncPlugin extends Plugin {
 	settings!: ObsyncSettings;
 	private syncing = false;
+	/** Shown in the settings tab, since mobile has no status bar. */
+	lastSyncStatus = 'Not synced yet.';
 	private statusEl?: HTMLElement;
 
 	async onload() {
@@ -97,6 +99,7 @@ export default class ObsyncPlugin extends Plugin {
 					deviceName: this.settings.deviceName || defaultDeviceName(),
 				});
 				const summary = summarize(result);
+				this.lastSyncStatus = `${new Date().toLocaleString()}: ${summary}`;
 				new Notice(`Obsync: ${summary}`, result.errors.length ? 0 : undefined);
 				this.statusEl?.setText(
 					`Obsync: ${result.errors.length ? 'errors' : 'synced'} ${new Date().toLocaleTimeString()}`,
@@ -106,6 +109,7 @@ export default class ObsyncPlugin extends Plugin {
 			}
 		} catch (e) {
 			const message = e instanceof SyncAbortedError ? e.message : describeError(e);
+			this.lastSyncStatus = `${new Date().toLocaleString()}: sync stopped. ${message}`;
 			new Notice(`Obsync: sync stopped. ${message}`, 0);
 			this.statusEl?.setText('Obsync: sync failed');
 		} finally {

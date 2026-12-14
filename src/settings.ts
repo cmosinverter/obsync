@@ -99,6 +99,21 @@ export class ObsyncSettingTab extends PluginSettingTab {
 				}),
 			);
 
+		const syncSetting = new Setting(containerEl)
+			.setName('Sync now')
+			.setDesc(`Last sync: ${this.plugin.lastSyncStatus}`)
+			.addButton((button) =>
+				button
+					.setButtonText('Sync')
+					.setCta()
+					.onClick(async () => {
+						button.setDisabled(true).setButtonText('Syncing…');
+						await this.plugin.syncNow();
+						button.setDisabled(false).setButtonText('Sync');
+						syncSetting.setDesc(`Last sync: ${this.plugin.lastSyncStatus}`);
+					}),
+			);
+
 		new Setting(containerEl).setName('This device').setHeading();
 
 		new Setting(containerEl)
