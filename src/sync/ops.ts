@@ -17,6 +17,14 @@ export interface SyncContext {
 	now?: () => Date;
 }
 
+/** The sync stopped before changing anything, because going on looked dangerous or was declined. */
+export class SyncAbortedError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'SyncAbortedError';
+	}
+}
+
 /** A file changed while we were working on it; nothing more was done to it. */
 export class SkipError extends Error {}
 

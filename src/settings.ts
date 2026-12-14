@@ -17,6 +17,16 @@ export interface ObsyncSettings {
 	remoteVault: string;
 	/** Named in conflict dividers; empty = a default from the platform (iPad, Windows, ...). */
 	deviceName: string;
+	/** Random per installation, for the sync lock. Generated on first load. */
+	deviceId: string;
+	/** Plan only, change nothing. */
+	dryRun: boolean;
+	/** Append a summary of each sync to _sync-log/<date>.md in the vault. */
+	syncLog: boolean;
+	/** Ask before a sync deleting more than this % of synced files (and more than 5)... */
+	deletePercent: number;
+	/** ...or more than this many. */
+	deleteCount: number;
 }
 
 export const DEFAULT_SETTINGS: ObsyncSettings = {
@@ -25,6 +35,11 @@ export const DEFAULT_SETTINGS: ObsyncSettings = {
 	password: '',
 	remoteVault: '',
 	deviceName: '',
+	deviceId: '',
+	dryRun: false,
+	syncLog: true,
+	deletePercent: 20,
+	deleteCount: 50,
 };
 
 export class ObsyncSettingTab extends PluginSettingTab {
@@ -129,6 +144,48 @@ export class ObsyncSettingTab extends PluginSettingTab {
 					}),
 				);
 		}
+
+		new Setting(containerEl).setName('Safety').setHeading();
+
+		new Setting(containerEl)
+			.setName('Dry run')
+			.setDesc('Syncs only show what they would do, and change nothing.')
+			.addToggle((t) =>
+				t.setValue(this.plugin.settings.dryRun).onChange(async (v) => {
+					this.plugin.settings.dryRun = v;
+					await this.plugin.saveSettings();
+				}),
+			);
+
+		new Setting(containerEl)
+			.setName('Sync log')
+			.setDesc('Write what each sync did to _sync-log/ in this vault (not synced).')
+			.addToggle((t) =>
+				t.setValue(this.plugin.settings.syncLog).onChange(async (v) => {
+					this.plugin.settings.syncLog = v;
+					await this.plugin.saveSettings();
+				}),
+			);
+
+		const numberSetting = (name: string, desc: string, key: 'deletePercent' | 'deleteCount') =>
+			new Setting(containerEl)
+				.setName(name)
+				.setDesc(desc)
+				.addText((text) => {
+					text.inputEl.type = 'number';
+					text.setValue(String(this.plugin.settings[key])).onChange(async (value) => {
+						const n = Number(value);
+						if (!Number.isFinite(n) || n < 0) return;
+						this.plugin.settings[key] = n;
+						await this.plugin.saveSettings();
+					});
+				});
+		numberSetting(
+			'Ask before deleting more than this % of files',
+			'Applies once more than 5 files would be deleted. Emptying this vault or the server folder always asks.',
+			'deletePercent',
+		);
+		numberSetting('Ask before deleting more than this many files', 'Whatever the percentage.', 'deleteCount');
 
 		new Setting(containerEl).setName('This device').setHeading();
 

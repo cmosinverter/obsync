@@ -1,8 +1,11 @@
 import type { RemoteEntry } from '../webdav/propfind';
 import { isExcluded } from './exclude';
 import { sha256 } from './hash';
+import { DEFAULT_DELETE_LIMITS, needsDeleteConfirmation, type DeleteLimits } from './delete-limit';
+import { acquireLock, type Lock } from './lock';
 import {
 	moveRemoteToTrash,
+	SyncAbortedError,
 	recordOf,
 	sameStat,
 	SkipError,
@@ -15,15 +18,30 @@ import { needsHash, plan } from './plan';
 import { listRemoteFiles } from './remote-walk';
 import type { Action, LocalFile } from './types';
 
+export { SyncAbortedError } from './ops';
 export type { SyncContext } from './ops';
 
-/** The sync stopped before changing anything, because going on looked dangerous. */
-export class SyncAbortedError extends Error {
-	constructor(message: string) {
-		super(message);
-		this.name = 'SyncAbortedError';
-	}
+export interface DeleteInfo {
+	/** Files that would go to this device's trash. */
+	local: string[];
+	/** Files that would go to the server's .sync/trash. */
+	remote: string[];
+	/** Files synced before this run. */
+	synced: number;
 }
+
+export interface SyncOptions extends SyncContext {
+	/** Plan only: change nothing, take no lock. */
+	dryRun?: boolean;
+	/** Asked before a run with unusually many deletions; without it such a run is refused. */
+	confirmDeletes?: (info: DeleteInfo) => Promise<boolean>;
+	deleteLimits?: DeleteLimits;
+	/** Random per installation, for the sync lock; defaults to deviceName. */
+	deviceId?: string;
+	lockTimeoutMs?: number;
+}
+
+const LOCK_REFRESH_MS = 2 * 60_000;
 
 export interface SyncResult {
 	/** Everything planned, including actions that failed. */
@@ -34,26 +52,32 @@ export interface SyncResult {
 	conflicts: string[];
 }
 
-export async function runSync(ctx: SyncContext): Promise<SyncResult> {
+export async function runSync(ctx: SyncOptions): Promise<SyncResult> {
+	const clock = () => (ctx.now ?? (() => new Date()))().getTime();
+	let lock: Lock | undefined;
+	if (!ctx.dryRun) {
+		lock = await acquireLock(
+			ctx.client,
+			{ deviceId: ctx.deviceId ?? ctx.deviceName, deviceName: ctx.deviceName },
+			clock,
+			ctx.lockTimeoutMs,
+		);
+	}
+	try {
+		return await syncLocked(ctx, clock, lock);
+	} finally {
+		await lock?.release().catch(() => undefined);
+	}
+}
+
+async function syncLocked(ctx: SyncOptions, clock: () => number, lock: Lock | undefined): Promise<SyncResult> {
 	const { local, client, state } = ctx;
-	const trashDir = trashDirFor((ctx.now ?? (() => new Date()))());
+	const trashDir = trashDirFor(new Date(clock()));
 
 	const prev = await state.loadAll();
 	const remote = await listRemoteFiles(client);
 	const localFiles = new Map<string, LocalFile>();
 	for (const f of await local.list()) if (!isExcluded(f.path)) localFiles.set(f.path, f);
-
-	const synced = [...prev.keys()].filter((p) => !isExcluded(p));
-	if (synced.length > 0 && remote.size === 0 && localFiles.size > 0) {
-		throw new SyncAbortedError(
-			'The remote vault folder is empty, but this vault was synced with it before. Nothing was changed. Check that the right folder is selected.',
-		);
-	}
-	if (synced.length > 0 && localFiles.size === 0 && remote.size > 0) {
-		throw new SyncAbortedError(
-			'This vault is empty, but it was synced before. Nothing was changed, so the remote files are not deleted.',
-		);
-	}
 
 	for (const l of localFiles.values()) {
 		const p = prev.get(l.path);
@@ -68,6 +92,29 @@ export async function runSync(ctx: SyncContext): Promise<SyncResult> {
 
 	const actions = plan(localFiles, prev, remote);
 	const result: SyncResult = { actions, errors: [], conflicts: [] };
+	if (ctx.dryRun) {
+		result.conflicts = actions.filter((a) => a.type === 'conflict').map((a) => a.path);
+		return result;
+	}
+
+	const deleteInfo: DeleteInfo = {
+		local: actions.filter((a) => a.type === 'deleteLocal').map((a) => a.path),
+		remote: actions.filter((a) => a.type === 'deleteRemote').map((a) => a.path),
+		synced: [...prev.keys()].filter((p) => !isExcluded(p)).length,
+	};
+	const emptiesASide =
+		(deleteInfo.local.length > 0 && deleteInfo.local.length === localFiles.size) ||
+		(deleteInfo.remote.length > 0 && deleteInfo.remote.length === remote.size);
+	const deletes = deleteInfo.local.length + deleteInfo.remote.length;
+	if (needsDeleteConfirmation({ deletes, synced: deleteInfo.synced, emptiesASide }, ctx.deleteLimits ?? DEFAULT_DELETE_LIMITS)) {
+		const ok = ctx.confirmDeletes ? await ctx.confirmDeletes(deleteInfo) : false;
+		if (!ok) {
+			throw new SyncAbortedError(
+				`This sync would delete ${deleteInfo.local.length} file(s) on this device and ${deleteInfo.remote.length} on the server ` +
+					`(${deleteInfo.synced} synced before). It was not confirmed, so nothing was changed.`,
+			);
+		}
+	}
 
 	/** Fails unless the local file still looks as it did when listed (the user may be typing). */
 	async function assertLocalUnchanged(path: string) {
@@ -116,7 +163,12 @@ export async function runSync(ctx: SyncContext): Promise<SyncResult> {
 		}
 	}
 
+	let lastRefresh = clock();
 	for (const action of actions) {
+		if (lock && clock() - lastRefresh > LOCK_REFRESH_MS) {
+			await lock.refresh();
+			lastRefresh = clock();
+		}
 		try {
 			await execute(action);
 		} catch (e) {

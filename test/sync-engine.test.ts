@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, inject, it } from 'vitest';
-import { runSync, SyncAbortedError } from '../src/sync/engine';
+import { runSync, SyncAbortedError, type SyncOptions } from '../src/sync/engine';
+import { acquireLock, LOCK_PATH } from '../src/sync/lock';
 import { openStateStore, type StateStore } from '../src/sync/state';
 import { WebDavClient } from '../src/webdav/client';
 import type { Transport } from '../src/webdav/transport';
@@ -24,13 +25,15 @@ class Device {
 		this.state = await openStateStore(`engine-${n}-${this.name}`);
 		return this;
 	}
-	sync(transport?: Transport) {
+	sync(transport?: Transport, options: Partial<SyncOptions> = {}) {
 		return runSync({
 			local: this.fs,
 			client: client(transport),
 			state: this.state,
 			deviceName: this.name,
+			deviceId: `id-${this.name}`,
 			now: () => new Date(2026, 11, 13, 12, 0, 0),
+			...options,
 		});
 	}
 }
@@ -167,20 +170,79 @@ describe('runSync safety', () => {
 		expect(Object.keys(A.fs.snapshot())).toHaveLength(6);
 	});
 
-	it('aborts when the remote folder was emptied after a sync, deleting nothing', async () => {
+	it('asks before emptying this vault because the remote folder was emptied; declining changes nothing', async () => {
 		A.fs.set('a.md', 'x');
 		await A.sync();
 		await client().delete('a.md');
-		await expect(A.sync()).rejects.toBeInstanceOf(SyncAbortedError);
+		let asked: unknown;
+		const confirmDeletes = async (info: unknown) => {
+			asked = info;
+			return false;
+		};
+		await expect(A.sync(undefined, { confirmDeletes })).rejects.toBeInstanceOf(SyncAbortedError);
+		expect(asked).toEqual({ local: ['a.md'], remote: [], synced: 1 });
 		expect(A.fs.text('a.md')).toBe('x');
 	});
 
-	it('aborts when the local vault was emptied after a sync, deleting nothing remotely', async () => {
+	it('without a way to ask, refuses to empty the server, changing nothing', async () => {
 		A.fs.set('a.md', 'x');
 		await A.sync();
 		A.fs.remove('a.md');
 		await expect(A.sync()).rejects.toBeInstanceOf(SyncAbortedError);
 		expect(await remoteText('a.md')).toBe('x');
+	});
+
+	it('goes ahead with the deletions when confirmed', async () => {
+		A.fs.set('a.md', 'x');
+		await A.sync();
+		A.fs.remove('a.md');
+		await A.sync(undefined, { confirmDeletes: async () => true });
+		expect(await client().stat('a.md')).toBeNull();
+	});
+
+	it('asks when many files would be deleted at once', async () => {
+		for (let i = 0; i < 10; i++) A.fs.set(`n${i}.md`, `${i}`);
+		await A.sync();
+		for (let i = 0; i < 7; i++) A.fs.remove(`n${i}.md`);
+		let asked = false;
+		await expect(A.sync(undefined, { confirmDeletes: async () => ((asked = true), false) })).rejects.toBeInstanceOf(SyncAbortedError);
+		expect(asked).toBe(true);
+		expect((await client().list('')).filter((e) => !e.isDir)).toHaveLength(10);
+	});
+
+	it('refuses to start while another device holds the lock, then works once it is released', async () => {
+		A.fs.set('a.md', 'x');
+		const other = await acquireLock(client(), { deviceId: 'id-other', deviceName: 'Other iPad' }, () => Date.now());
+		await expect(A.sync()).rejects.toThrow(/Other iPad/);
+		await other.release();
+		await A.sync();
+		expect(await remoteText('a.md')).toBe('x');
+	});
+
+	it('releases the lock after a sync, also after a stopped one', async () => {
+		A.fs.set('a.md', 'x');
+		await A.sync();
+		expect(await client().stat(LOCK_PATH)).toBeNull();
+		A.fs.remove('a.md');
+		await expect(A.sync()).rejects.toBeInstanceOf(SyncAbortedError);
+		expect(await client().stat(LOCK_PATH)).toBeNull();
+	});
+
+	it('dry run plans everything and changes nothing anywhere', async () => {
+		A.fs.set('a.md', 'x');
+		await A.sync();
+		A.fs.set('a.md', 'changed');
+		A.fs.set('new.md', 'n');
+		const result = await A.sync(undefined, { dryRun: true });
+		expect(result.actions).toEqual([
+			{ type: 'upload', path: 'a.md' },
+			{ type: 'upload', path: 'new.md' },
+		]);
+		expect(await remoteText('a.md')).toBe('x');
+		expect(await client().stat('new.md')).toBeNull();
+		expect(await client().stat(LOCK_PATH)).toBeNull();
+		// Nothing was recorded either: the real sync still has the same work to do.
+		expect((await A.sync()).actions).toHaveLength(2);
 	});
 
 	it('does not overwrite a local file edited while the sync was running', async () => {

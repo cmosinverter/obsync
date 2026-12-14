@@ -4,7 +4,9 @@ import { defaultDeviceName } from './device';
 import { describeError, SettingsError } from './errors';
 import { listVaultFolders } from './remote';
 import { DEFAULT_SETTINGS, ObsyncSettings, ObsyncSettingTab } from './settings';
-import { runSync, SyncAbortedError, type SyncContext } from './sync/engine';
+import { runSync, SyncAbortedError, type SyncContext, type SyncResult } from './sync/engine';
+import { formatLogEntry, logPath } from './sync/sync-log';
+import { confirmDeletes } from './ui/confirm-deletes-modal';
 import { loadConflict, resolveConflict, type Resolution } from './sync/resolve';
 import { ConflictModal } from './ui/conflict-modal';
 import { sha256 } from './sync/hash';
@@ -36,6 +38,11 @@ export default class ObsyncPlugin extends Plugin {
 			id: 'sync-now',
 			name: 'Sync now',
 			callback: () => void this.syncNow(),
+		});
+		this.addCommand({
+			id: 'preview-sync',
+			name: 'Preview sync (dry run: show what would happen, change nothing)',
+			callback: () => void this.syncNow({ dryRun: true }),
 		});
 		this.addCommand({
 			id: 'resolve-conflicts',
@@ -97,35 +104,75 @@ export default class ObsyncPlugin extends Plugin {
 		return `obsync-state-${hash.slice(0, 16)}`;
 	}
 
-	async syncNow(): Promise<void> {
+	async syncNow(options: { dryRun?: boolean } = {}): Promise<void> {
 		if (this.syncing) {
 			new Notice('Obsync: a sync is already running.');
 			return;
 		}
+		const dryRun = options.dryRun ?? this.settings.dryRun;
 		this.syncing = true;
-		this.statusEl?.setText('Obsync: syncing…');
+		this.statusEl?.setText(dryRun ? 'Obsync: previewing…' : 'Obsync: syncing…');
+		const startedAt = new Date();
+		let outcome: SyncResult | Error;
 		try {
-			await this.withContext(async (ctx) => {
-				const result = await runSync(ctx);
-				this.pendingConflicts = result.conflicts;
-				let summary = summarize(result);
-				if (result.conflicts.length) {
-					summary += ". Resolve them in the Obsync settings or with the command 'Obsync: Resolve conflicts'.";
-				}
-				this.lastSyncStatus = `${new Date().toLocaleString()}: ${summary}`;
-				const sticky = result.errors.length > 0 || result.conflicts.length > 0;
-				new Notice(`Obsync: ${summary}`, sticky ? 0 : undefined);
-				this.statusEl?.setText(
-					`Obsync: ${sticky ? 'needs attention' : 'synced'} ${new Date().toLocaleTimeString()}`,
-				);
-			});
+			outcome = await this.withContext((ctx) =>
+				runSync({
+					...ctx,
+					dryRun,
+					deviceId: this.settings.deviceId,
+					deleteLimits: { percent: this.settings.deletePercent, count: this.settings.deleteCount },
+					confirmDeletes: (info) => confirmDeletes(this.app, info),
+				}),
+			);
 		} catch (e) {
-			const message = e instanceof SyncAbortedError ? e.message : describeError(e);
+			outcome = e instanceof Error ? e : new Error(String(e));
+		} finally {
+			this.syncing = false;
+		}
+		await this.writeLog(outcome, startedAt, dryRun);
+
+		if (outcome instanceof Error) {
+			const message = outcome instanceof SyncAbortedError ? outcome.message : describeError(outcome);
 			this.lastSyncStatus = `${new Date().toLocaleString()}: sync stopped. ${message}`;
 			new Notice(`Obsync: sync stopped. ${message}`, 0);
 			this.statusEl?.setText('Obsync: sync failed');
-		} finally {
-			this.syncing = false;
+			return;
+		}
+		if (dryRun) {
+			const plan = outcome.actions.map((a) => `${a.type}: ${a.path}`).join('\n') || 'Nothing to do.';
+			this.lastSyncStatus = `${new Date().toLocaleString()}: dry run, ${outcome.actions.length} planned actions, nothing changed.`;
+			new TextModal(this.app, 'Obsync dry run: nothing was changed', plan).open();
+			this.statusEl?.setText('Obsync: dry run');
+			return;
+		}
+		this.pendingConflicts = outcome.conflicts;
+		let summary = summarize(outcome);
+		if (outcome.conflicts.length) {
+			summary += ". Resolve them in the Obsync settings or with the command 'Obsync: Resolve conflicts'.";
+		}
+		this.lastSyncStatus = `${new Date().toLocaleString()}: ${summary}`;
+		const sticky = outcome.errors.length > 0 || outcome.conflicts.length > 0;
+		new Notice(`Obsync: ${summary}`, sticky ? 0 : undefined);
+		this.statusEl?.setText(`Obsync: ${sticky ? 'needs attention' : 'synced'} ${new Date().toLocaleTimeString()}`);
+	}
+
+	/** Appends this run to today's file in _sync-log/; never fails the sync. */
+	private async writeLog(outcome: SyncResult | Error, at: Date, dryRun: boolean) {
+		if (!this.settings.syncLog) return;
+		try {
+			const adapter = this.app.vault.adapter;
+			const path = logPath(at);
+			const folder = path.slice(0, path.lastIndexOf('/'));
+			if (!(await adapter.exists(folder))) await adapter.mkdir(folder);
+			const entry = formatLogEntry(outcome, {
+				at,
+				device: this.settings.deviceName || defaultDeviceName(),
+				dryRun,
+			});
+			if (await adapter.exists(path)) await adapter.append(path, entry);
+			else await adapter.write(path, `# Obsync log ${path.slice(10, 20)}\n\n${entry}`);
+		} catch (e) {
+			console.error('Obsync: could not write the sync log', e);
 		}
 	}
 
@@ -206,6 +253,10 @@ export default class ObsyncPlugin extends Plugin {
 			DEFAULT_SETTINGS,
 			(await this.loadData()) as Partial<ObsyncSettings>,
 		);
+		if (!this.settings.deviceId) {
+			this.settings.deviceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+			await this.saveSettings();
+		}
 	}
 
 	async saveSettings() {
