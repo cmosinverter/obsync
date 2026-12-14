@@ -64,6 +64,7 @@ export class ObsyncSettingTab extends PluginSettingTab {
 	display(): void {
 		const { containerEl } = this;
 		containerEl.empty();
+		containerEl.addClass('obsync-settings');
 
 		new Setting(containerEl).setName('Connection').setHeading();
 
@@ -246,6 +247,19 @@ export class ObsyncSettingTab extends PluginSettingTab {
 			'deletePercent',
 		);
 		numberSetting('Ask before deleting more than this many files', 'Whatever the percentage.', 'deleteCount');
+
+		new Setting(containerEl).setName('Troubleshooting').setHeading();
+		new Setting(containerEl)
+			.setName('Debug log')
+			.setDesc('What Obsync did recently and any errors, without your password. Copy it and send it when something goes wrong.')
+			.addButton((b) => b.setButtonText('Copy debug log').onClick(() => this.plugin.showDebugLog()))
+			.addButton((b) =>
+				b.setButtonText('Clear').onClick(async () => {
+					this.plugin.log.clear();
+					await this.plugin.log.flush();
+					b.setButtonText('Cleared');
+				}),
+			);
 
 		new Setting(containerEl).setName('This device').setHeading();
 

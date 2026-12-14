@@ -35,3 +35,17 @@
 	overflow: auto;
 	white-space: pre-wrap;
 }
+
+/* Settings: every input the same width, so they line up. */
+.obsync-settings .setting-item-control input[type='text'],
+.obsync-settings .setting-item-control input[type='password'],
+.obsync-settings .setting-item-control input[type='number'],
+.obsync-settings .setting-item-control textarea {
+	width: 16em;
+	max-width: 100%;
+	box-sizing: border-box;
+}
+.obsync-settings .setting-item-control textarea {
+	min-height: 6em;
+	font-family: var(--font-monospace);
+}

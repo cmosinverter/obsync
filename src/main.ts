@@ -1,4 +1,5 @@
-import { FuzzySuggestModal, Modal, Notice, Plugin, Setting, TAbstractFile, TFolder } from 'obsidian';
+import { apiVersion, FuzzySuggestModal, Modal, Notice, Platform, Plugin, Setting, TAbstractFile, TFolder } from 'obsidian';
+import { DebugLog } from './debug-log';
 import { AutoSync, type SyncReason } from './auto-sync';
 import { makeExcluder } from './sync/exclude';
 import { adoptFolder, checkVaultIdentity, createVault } from './sync/vault-identity';
@@ -41,9 +42,12 @@ export default class ObsyncPlugin extends Plugin {
 	private auto?: AutoSync;
 	/** The last message an automatic sync showed, so the same problem isn't shown every few minutes. */
 	private lastAutoMessage = '';
+	/** Copied by the user from the settings when something goes wrong. */
+	log!: DebugLog;
 
 	async onload() {
 		await this.loadSettings();
+		await this.startLog();
 		this.addSettingTab(new ObsyncSettingTab(this.app, this));
 
 		this.addRibbonIcon('refresh-cw', 'Obsync: sync now', () => void this.syncNow());
@@ -66,6 +70,11 @@ export default class ObsyncPlugin extends Plugin {
 			id: 'self-test',
 			name: 'Run self-test (syncs test files in temporary folders)',
 			callback: () => void this.selfTest(),
+		});
+		this.addCommand({
+			id: 'copy-debug-log',
+			name: 'Copy debug log',
+			callback: () => this.showDebugLog(),
 		});
 		this.addCommand({
 			id: 'diagnose-server',
@@ -95,6 +104,54 @@ export default class ObsyncPlugin extends Plugin {
 				if (document.visibilityState === 'visible') auto.noteResumed();
 			});
 		});
+	}
+
+	private get logPath() {
+		return `${this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`}/debug.log`;
+	}
+
+	private async startLog() {
+		const adapter = this.app.vault.adapter;
+		this.log = new DebugLog({
+			secrets: () => [this.password],
+			save: (text) => adapter.write(this.logPath, text),
+		});
+		try {
+			if (await adapter.exists(this.logPath)) this.log.restore(await adapter.read(this.logPath));
+		} catch (e) {
+			console.error('Obsync: could not read the debug log', e);
+		}
+		this.log.info(`loaded Obsync ${this.manifest.version} on ${this.platformName()}, Obsidian API ${apiVersion}`);
+		const flush = () => void this.log.flush().catch((e) => console.error('Obsync: could not save the debug log', e));
+		this.registerInterval(window.setInterval(flush, 30_000));
+		this.register(flush);
+	}
+
+	private platformName(): string {
+		if (Platform.isIosApp) return Platform.isTablet ? 'iPad' : 'iPhone';
+		if (Platform.isAndroidApp) return 'Android';
+		if (Platform.isMacOS) return 'macOS';
+		if (Platform.isWin) return 'Windows';
+		if (Platform.isLinux) return 'Linux';
+		return 'unknown platform';
+	}
+
+	/** The debug log with the settings in force (never the password), for the user to send. */
+	debugReport(): string {
+		const { password: _password, ...settings } = this.settings;
+		return [
+			`Obsync ${this.manifest.version}, ${this.platformName()}, Obsidian API ${apiVersion}`,
+			`Settings: ${JSON.stringify(settings)}`,
+			`Password stored: ${this.password ? 'yes' : 'no'} (${this.hasSecretStorage() ? 'secret storage' : 'data.json'})`,
+			`Last sync: ${this.lastSyncStatus}`,
+			`Pending conflicts: ${this.pendingConflicts.join(', ') || '-'}`,
+			'',
+			this.log.text() || '(the log is empty)',
+		].join('\n');
+	}
+
+	showDebugLog(): void {
+		new TextModal(this.app, 'Obsync debug log', this.debugReport()).open();
 	}
 
 	private autoSettings() {
@@ -170,6 +227,7 @@ export default class ObsyncPlugin extends Plugin {
 			);
 			return folders;
 		} catch (e) {
+			this.log.error('test connection failed', e);
 			new Notice(`Obsync: ${describeError(e)}`);
 			return null;
 		}
@@ -216,6 +274,7 @@ export default class ObsyncPlugin extends Plugin {
 		await deleteStateStore(legacy).catch(() => undefined);
 		this.settings.vaultId = info.id;
 		await this.saveSettings();
+		this.log.info(`linked existing folder ${this.settings.remoteVault} as vault ${info.id}; records moved from the 0.4 database`);
 		return info.id;
 	}
 
@@ -251,7 +310,9 @@ export default class ObsyncPlugin extends Plugin {
 				this.pendingConflicts = [];
 				await this.saveSettings();
 				new Notice(`Obsync: this vault now syncs with /${REMOTE_ROOT}/${name}/. The first sync compares both sides and deletes nothing.`);
+				this.log.info(`linked to remote vault ${name} (${id})`);
 			} catch (e) {
+				this.log.error('choosing the remote vault failed', e);
 				new Notice(`Obsync: ${describeError(e)}`, 0);
 			}
 			onDone();
@@ -272,6 +333,7 @@ export default class ObsyncPlugin extends Plugin {
 		this.syncing = true;
 		this.statusEl?.setText(dryRun ? 'Obsync: previewing…' : 'Obsync: syncing…');
 		const startedAt = new Date();
+		this.log.info(`sync started (${auto ? `automatic: ${auto}` : 'manual'}${dryRun ? ', dry run' : ''})`);
 		let outcome: SyncResult | Error;
 		try {
 			outcome = await this.withContext((ctx) =>
@@ -290,6 +352,7 @@ export default class ObsyncPlugin extends Plugin {
 			this.syncing = false;
 			this.auto?.noteSynced();
 		}
+		this.logOutcome(outcome, Date.now() - startedAt.getTime());
 		// Automatic syncs that found nothing to do would only fill the log.
 		if (!(auto && !(outcome instanceof Error) && outcome.actions.length === 0)) {
 			await this.writeLog(outcome, startedAt, dryRun);
@@ -318,6 +381,21 @@ export default class ObsyncPlugin extends Plugin {
 		const sticky = outcome.errors.length > 0 || outcome.conflicts.length > 0;
 		this.notify(`Obsync: ${summary}`, sticky, auto);
 		this.statusEl?.setText(`Obsync: ${sticky ? 'needs attention' : 'synced'} ${new Date().toLocaleTimeString()}`);
+	}
+
+	private logOutcome(outcome: SyncResult | Error, ms: number) {
+		const took = `${(ms / 1000).toFixed(1)} s`;
+		if (outcome instanceof Error) {
+			this.log.error(`sync stopped after ${took}`, outcome);
+		} else {
+			const counts = new Map<string, number>();
+			for (const a of outcome.actions) counts.set(a.type, (counts.get(a.type) ?? 0) + 1);
+			const planned = [...counts].map(([t, n]) => `${t} ${n}`).join(', ') || 'nothing';
+			this.log.info(`sync finished in ${took}: ${planned}; conflicts ${outcome.conflicts.length}, failed ${outcome.errors.length}`);
+			for (const e of outcome.errors) this.log.error(`  ${e.path}`, e.message);
+			for (const c of outcome.conflicts) this.log.info(`  conflict: ${c}`);
+		}
+		void this.log.flush().catch(() => undefined);
 	}
 
 	/**
@@ -401,14 +479,17 @@ export default class ObsyncPlugin extends Plugin {
 				try {
 					await this.withContext((ctx) => resolveConflict(ctx, versions, choice));
 				} catch (e) {
+					this.log.error(`resolving ${path} (${choice.kind}) failed`, e);
 					return e instanceof Error && e.name === 'ConflictChangedError' ? e.message : describeError(e);
 				}
+				this.log.info(`resolved ${path}: ${choice.kind}`);
 				this.pendingConflicts = this.pendingConflicts.filter((p) => p !== path);
 				new Notice(`Obsync: resolved ${path}`);
 				onResolved?.();
 				return null;
 			}).open();
 		} catch (e) {
+			this.log.error(`opening the conflict for ${path} failed`, e);
 			const message = e instanceof Error && e.name === 'ConflictChangedError' ? e.message : describeError(e);
 			new Notice(`Obsync: cannot open the conflict for ${path}. ${message}`, 0);
 		}
@@ -437,8 +518,10 @@ export default class ObsyncPlugin extends Plugin {
 			const failed = lines.filter((l) => l.result !== undefined && l.result !== 'ok').length;
 			const passed = lines.filter((l) => l.result === 'ok').length;
 			const title = failed ? `Obsync self-test: ${failed} failed, ${passed} passed` : `Obsync self-test: all ${passed} passed`;
+			this.log.info(`${title}\n${formatDiagnostics(lines.filter((l) => l.result !== 'ok'))}`);
 			new TextModal(this.app, title, `Obsync ${this.manifest.version}\n${formatDiagnostics(lines)}`).open();
 		} catch (e) {
+			this.log.error('self-test could not start', e);
 			new Notice(`Obsync: self-test could not start. ${describeError(e)}`, 0);
 		} finally {
 			this.syncing = false;
@@ -454,8 +537,10 @@ export default class ObsyncPlugin extends Plugin {
 				plain: this.createClient('root', true),
 				noCache: this.createClient('root'),
 			});
+			this.log.info(`server diagnostics\n${formatDiagnostics(lines)}`);
 			new TextModal(this.app, 'Obsync server diagnostics', formatDiagnostics(lines)).open();
 		} catch (e) {
+			this.log.error('server diagnostics failed', e);
 			new Notice(`Obsync: diagnostics failed. ${describeError(e)}`, 0);
 		} finally {
 			notice.hide();
