@@ -99,7 +99,7 @@ export class ObsyncSettingTab extends PluginSettingTab {
 				}),
 			);
 
-		const syncSetting = new Setting(containerEl)
+		new Setting(containerEl)
 			.setName('Sync now')
 			.setDesc(`Last sync: ${this.plugin.lastSyncStatus}`)
 			.addButton((button) =>
@@ -110,9 +110,25 @@ export class ObsyncSettingTab extends PluginSettingTab {
 						button.setDisabled(true).setButtonText('Syncing…');
 						await this.plugin.syncNow();
 						button.setDisabled(false).setButtonText('Sync');
-						syncSetting.setDesc(`Last sync: ${this.plugin.lastSyncStatus}`);
+						// Redraw: the conflict list may have changed.
+						this.display();
 					}),
 			);
+
+		new Setting(containerEl).setName('Conflicts').setHeading();
+		if (this.plugin.pendingConflicts.length === 0) {
+			new Setting(containerEl).setDesc('No conflicts found by the last sync.');
+		}
+		for (const path of this.plugin.pendingConflicts) {
+			new Setting(containerEl)
+				.setName(path)
+				.setDesc('Changed on this device and on the server.')
+				.addButton((button) =>
+					button.setButtonText('Resolve').onClick(() => {
+						void this.plugin.openConflict(path, () => this.display());
+					}),
+				);
+		}
 
 		new Setting(containerEl).setName('This device').setHeading();
 

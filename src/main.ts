@@ -1,9 +1,11 @@
-import { Notice, Plugin } from 'obsidian';
+import { FuzzySuggestModal, Notice, Plugin } from 'obsidian';
 import { defaultDeviceName } from './device';
 import { describeError, SettingsError } from './errors';
 import { listVaultFolders } from './remote';
 import { DEFAULT_SETTINGS, ObsyncSettings, ObsyncSettingTab } from './settings';
-import { runSync, SyncAbortedError } from './sync/engine';
+import { runSync, SyncAbortedError, type SyncContext } from './sync/engine';
+import { loadConflict, resolveConflict, type Resolution } from './sync/resolve';
+import { ConflictModal } from './ui/conflict-modal';
 import { sha256 } from './sync/hash';
 import { ObsidianFs } from './sync/obsidian-local';
 import { openStateStore } from './sync/state';
@@ -20,6 +22,8 @@ export default class ObsyncPlugin extends Plugin {
 	private syncing = false;
 	/** Shown in the settings tab, since mobile has no status bar. */
 	lastSyncStatus = 'Not synced yet.';
+	/** Conflicts found by the last sync and not resolved since. */
+	pendingConflicts: string[] = [];
 	private statusEl?: HTMLElement;
 
 	async onload() {
@@ -31,6 +35,11 @@ export default class ObsyncPlugin extends Plugin {
 			id: 'sync-now',
 			name: 'Sync now',
 			callback: () => void this.syncNow(),
+		});
+		this.addCommand({
+			id: 'resolve-conflicts',
+			name: 'Resolve conflicts',
+			callback: () => this.chooseConflict(),
 		});
 		// The status bar exists on desktop only.
 		this.statusEl = this.addStatusBarItem();
@@ -89,24 +98,20 @@ export default class ObsyncPlugin extends Plugin {
 		this.syncing = true;
 		this.statusEl?.setText('Obsync: syncing…');
 		try {
-			const client = this.createClient('vault');
-			const state = await openStateStore(await this.stateDbName());
-			try {
-				const result = await runSync({
-					local: new ObsidianFs(this.app.vault),
-					client,
-					state,
-					deviceName: this.settings.deviceName || defaultDeviceName(),
-				});
-				const summary = summarize(result);
+			await this.withContext(async (ctx) => {
+				const result = await runSync(ctx);
+				this.pendingConflicts = result.conflicts;
+				let summary = summarize(result);
+				if (result.conflicts.length) {
+					summary += ". Resolve them in the Obsync settings or with the command 'Obsync: Resolve conflicts'.";
+				}
 				this.lastSyncStatus = `${new Date().toLocaleString()}: ${summary}`;
-				new Notice(`Obsync: ${summary}`, result.errors.length ? 0 : undefined);
+				const sticky = result.errors.length > 0 || result.conflicts.length > 0;
+				new Notice(`Obsync: ${summary}`, sticky ? 0 : undefined);
 				this.statusEl?.setText(
-					`Obsync: ${result.errors.length ? 'errors' : 'synced'} ${new Date().toLocaleTimeString()}`,
+					`Obsync: ${sticky ? 'needs attention' : 'synced'} ${new Date().toLocaleTimeString()}`,
 				);
-			} finally {
-				state.close();
-			}
+			});
 		} catch (e) {
 			const message = e instanceof SyncAbortedError ? e.message : describeError(e);
 			this.lastSyncStatus = `${new Date().toLocaleString()}: sync stopped. ${message}`;
@@ -114,6 +119,61 @@ export default class ObsyncPlugin extends Plugin {
 			this.statusEl?.setText('Obsync: sync failed');
 		} finally {
 			this.syncing = false;
+		}
+	}
+
+	/** Runs fn with everything a sync step needs; closes the state database afterwards. */
+	private async withContext<T>(fn: (ctx: SyncContext) => Promise<T>): Promise<T> {
+		const client = this.createClient('vault');
+		const state = await openStateStore(await this.stateDbName());
+		try {
+			return await fn({
+				local: new ObsidianFs(this.app.vault),
+				client,
+				state,
+				deviceName: this.settings.deviceName || defaultDeviceName(),
+			});
+		} finally {
+			state.close();
+		}
+	}
+
+	/** Lets the user pick one of the pending conflicts, or opens the only one. */
+	chooseConflict(): void {
+		if (this.pendingConflicts.length === 0) {
+			new Notice('Obsync: no conflicts. Conflicts are found when you sync.');
+			return;
+		}
+		if (this.pendingConflicts.length === 1) {
+			void this.openConflict(this.pendingConflicts[0]!);
+			return;
+		}
+		new ConflictPicker(this).open();
+	}
+
+	/** Shows both versions of a conflicted file and applies the user's choice. */
+	async openConflict(path: string, onResolved?: () => void): Promise<void> {
+		if (this.syncing) {
+			new Notice('Obsync: wait for the running sync to finish.');
+			return;
+		}
+		try {
+			const versions = await this.withContext((ctx) => loadConflict(ctx, path));
+			new ConflictModal(this.app, versions, async (choice: Resolution) => {
+				if (this.syncing) return 'A sync is running; try again when it finishes.';
+				try {
+					await this.withContext((ctx) => resolveConflict(ctx, versions, choice));
+				} catch (e) {
+					return e instanceof Error && e.name === 'ConflictChangedError' ? e.message : describeError(e);
+				}
+				this.pendingConflicts = this.pendingConflicts.filter((p) => p !== path);
+				new Notice(`Obsync: resolved ${path}`);
+				onResolved?.();
+				return null;
+			}).open();
+		} catch (e) {
+			const message = e instanceof Error && e.name === 'ConflictChangedError' ? e.message : describeError(e);
+			new Notice(`Obsync: cannot open the conflict for ${path}. ${message}`, 0);
 		}
 	}
 
@@ -127,5 +187,24 @@ export default class ObsyncPlugin extends Plugin {
 
 	async saveSettings() {
 		await this.saveData(this.settings);
+	}
+}
+
+class ConflictPicker extends FuzzySuggestModal<string> {
+	constructor(private readonly plugin: ObsyncPlugin) {
+		super(plugin.app);
+		this.setPlaceholder('Choose a conflicted file');
+	}
+
+	getItems(): string[] {
+		return this.plugin.pendingConflicts;
+	}
+
+	getItemText(path: string): string {
+		return path;
+	}
+
+	onChooseItem(path: string): void {
+		void this.plugin.openConflict(path);
 	}
 }

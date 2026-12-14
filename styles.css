@@ -1,1 +1,37 @@
 /* Obsync styles */
+.obsync-diff {
+	max-height: 50vh;
+	overflow: auto;
+	font-family: var(--font-monospace);
+	font-size: var(--font-smaller);
+	white-space: pre-wrap;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	padding: var(--size-4-2);
+}
+.obsync-diff-local {
+	background-color: rgba(var(--color-green-rgb), 0.15);
+}
+.obsync-diff-remote {
+	background-color: rgba(var(--color-red-rgb), 0.15);
+}
+.obsync-diff-legend {
+	display: flex;
+	gap: var(--size-4-4);
+	margin-bottom: var(--size-4-2);
+	font-size: var(--font-smaller);
+}
+.obsync-conflict-status {
+	color: var(--text-error);
+	min-height: 1.5em;
+}
+.obsync-merge-editor {
+	width: 100%;
+	min-height: 40vh;
+	font-family: var(--font-monospace);
+}
+.obsync-merge-reference {
+	max-height: 30vh;
+	overflow: auto;
+	white-space: pre-wrap;
+}

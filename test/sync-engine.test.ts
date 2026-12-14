@@ -90,7 +90,7 @@ describe('runSync between two devices', () => {
 		expect(trash).toHaveLength(1);
 	});
 
-	it('keeps both versions when both devices edit the same file', async () => {
+	it('reports a conflict when both devices edit the same file, changing nothing', async () => {
 		A.fs.set('a.md', 'base');
 		await A.sync();
 		await B.sync();
@@ -98,11 +98,9 @@ describe('runSync between two devices', () => {
 		B.fs.set('a.md', 'edit B!');
 		await A.sync();
 		const result = await B.sync();
-		expect(result.conflicts).toEqual(['a.conflict-B-20261213-120000.md']);
-		await A.sync();
-		const expected = { 'a.md': 'edit B!', 'a.conflict-B-20261213-120000.md': 'edit A' };
-		expect(B.fs.snapshot()).toEqual(expected);
-		expect(A.fs.snapshot()).toEqual(expected);
+		expect(result.conflicts).toEqual(['a.md']);
+		expect(B.fs.snapshot()).toEqual({ 'a.md': 'edit B!' });
+		expect(await remoteText('a.md')).toBe('edit A');
 	});
 
 	it('lets an edit win over a deletion on the other device', async () => {
@@ -118,7 +116,7 @@ describe('runSync between two devices', () => {
 		expect(await remoteText('a.md')).toBe('edited on B');
 	});
 
-	it('first sync of two vaults merges them and deletes nothing', async () => {
+	it('first sync of two vaults merges them, deletes nothing and reports differing files', async () => {
 		A.fs.set('only-a.md', 'a');
 		A.fs.set('same.md', 'same');
 		A.fs.set('differs.md', 'A version');
@@ -126,17 +124,11 @@ describe('runSync between two devices', () => {
 		B.fs.set('same.md', 'same');
 		B.fs.set('differs.md', 'B version');
 		await A.sync();
-		await B.sync();
+		const result = await B.sync();
 		await A.sync();
-		const expected = {
-			'differs.conflict-B-20261213-120000.md': 'A version',
-			'differs.md': 'B version',
-			'only-a.md': 'a',
-			'only-b.md': 'b',
-			'same.md': 'same',
-		};
-		expect(A.fs.snapshot()).toEqual(expected);
-		expect(B.fs.snapshot()).toEqual(expected);
+		expect(result.conflicts).toEqual(['differs.md']);
+		expect(A.fs.snapshot()).toEqual({ 'differs.md': 'A version', 'only-a.md': 'a', 'only-b.md': 'b', 'same.md': 'same' });
+		expect(B.fs.snapshot()).toEqual({ 'differs.md': 'B version', 'only-a.md': 'a', 'only-b.md': 'b', 'same.md': 'same' });
 		expect(A.fs.trashed).toEqual([]);
 		expect(B.fs.trashed).toEqual([]);
 	});
@@ -203,9 +195,8 @@ describe('runSync safety', () => {
 		};
 		await A.sync();
 		expect(A.fs.text('a.md')).toBe('typed during sync');
-		// The next sync sees both sides changed and keeps both.
-		await A.sync();
+		// The next sync sees both sides changed and asks the user.
+		expect((await A.sync()).conflicts).toEqual(['a.md']);
 		expect(A.fs.text('a.md')).toBe('typed during sync');
-		expect(Object.values(A.fs.snapshot())).toContain('v2 from B');
 	});
 });

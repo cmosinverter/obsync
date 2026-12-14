@@ -21,7 +21,7 @@ export function summarize(result: SyncResult): string {
 	}
 	if (result.conflicts.length) {
 		const n = result.conflicts.length;
-		parts.push(`${n} conflict${n > 1 ? 's' : ''}: kept both versions (${result.conflicts.join(', ')}).`);
+		parts.push(`${n} conflict${n > 1 ? 's need' : ' needs'} your decision: ${result.conflicts.join(', ')}`);
 	}
 	if (result.errors.length) {
 		const list = result.errors.map((e) => `${e.path} (${e.message})`).join('; ');

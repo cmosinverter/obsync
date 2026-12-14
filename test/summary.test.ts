@@ -26,8 +26,8 @@ describe('summarize', () => {
 		expect(s).toBe('Uploaded 1, downloaded 1, deleted 2. 1 failed: b (boom)');
 	});
 
-	it('mentions conflict copies', () => {
-		const s = summarize(result({ actions: [{ type: 'conflict', path: 'a.md' }], conflicts: ['a.conflict-x.md'] }));
-		expect(s).toBe('1 conflict: kept both versions (a.conflict-x.md).');
+	it('mentions conflicts waiting for a decision', () => {
+		const s = summarize(result({ actions: [{ type: 'conflict', path: 'a.md' }], conflicts: ['a.md'] }));
+		expect(s).toBe('1 conflict needs your decision: a.md');
 	});
 });
