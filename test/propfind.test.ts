@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseMultistatus } from '../src/webdav/propfind';
+import { parseMultistatus, sameEtag } from '../src/webdav/propfind';
 
 // Captured from rclone serve webdav (PROPFIND Depth: 1 on /obsidian/v1/).
 const RCLONE_XML = `<?xml version="1.0" encoding="UTF-8"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>/obsidian/v1/</D:href><D:propstat><D:prop><D:resourcetype><D:collection xmlns:D="DAV:"/></D:resourcetype><D:displayname>v1</D:displayname><D:getlastmodified>Sun, 13 Dec 2026 14:39:55 GMT</D:getlastmodified></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response><D:response><D:href>/obsidian/v1/a%20b.md</D:href><D:propstat><D:prop><D:resourcetype></D:resourcetype><D:displayname>a b.md</D:displayname><D:getetag>"18f0d722d103d69c422"</D:getetag><D:getcontentlength>1058</D:getcontentlength><D:getlastmodified>Sun, 13 Dec 2026 14:39:55 GMT</D:getlastmodified></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`;
@@ -49,5 +49,14 @@ describe('parseMultistatus', () => {
 
 	it('ignores properties reported in a non-200 propstat', () => {
 		expect(parseMultistatus(OTHER_XML, '/obsidian')[0]!.etag).toBeUndefined();
+	});
+});
+
+describe('sameEtag', () => {
+	it('ignores the weak marker', () => {
+		expect(sameEtag('W/"10-abc"', '"10-abc"')).toBe(true);
+		expect(sameEtag('"10-abc"', 'w/"10-abc"')).toBe(true);
+		expect(sameEtag('"10-abc"', '"10-abd"')).toBe(false);
+		expect(sameEtag('W/"10-abc"', 'W/"11-abc"')).toBe(false);
 	});
 });

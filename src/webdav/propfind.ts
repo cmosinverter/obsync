@@ -62,3 +62,13 @@ export function parseMultistatus(xml: string, basePath: string): RemoteEntry[] {
 	}
 	return entries;
 }
+
+/**
+ * Whether two ETags name the same version. Apache (Synology) hands out a weak ETag, W/"x",
+ * for a file written within the last second and the strong "x" for the same file later,
+ * so the weakness marker is ignored.
+ */
+export function sameEtag(a: string, b: string): boolean {
+	const strip = (e: string) => e.trim().replace(/^W\//i, '');
+	return strip(a) === strip(b);
+}

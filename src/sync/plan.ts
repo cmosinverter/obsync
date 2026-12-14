@@ -1,4 +1,4 @@
-import type { RemoteEntry } from '../webdav/propfind';
+import { sameEtag, type RemoteEntry } from '../webdav/propfind';
 import { isExcluded, type Excluder } from './exclude';
 import type { Action, LocalFile, SyncRecord } from './types';
 
@@ -17,7 +17,7 @@ function localState(l: LocalFile, p: SyncRecord): LocalState {
 }
 
 function remoteChanged(r: RemoteEntry, p: SyncRecord): boolean {
-	if (r.etag && p.remoteEtag) return r.etag !== p.remoteEtag;
+	if (r.etag && p.remoteEtag) return !sameEtag(r.etag, p.remoteEtag);
 	return r.size !== p.remoteSize || r.lastModified !== p.remoteMtime;
 }
 

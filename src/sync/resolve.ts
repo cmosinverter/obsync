@@ -1,4 +1,4 @@
-import type { RemoteEntry } from '../webdav/propfind';
+import { sameEtag, type RemoteEntry } from '../webdav/propfind';
 import { uploadFile } from '../remote';
 import { combineVersions } from './combine';
 import { sha256 } from './hash';
@@ -53,7 +53,7 @@ export async function loadConflict(ctx: SyncContext, path: string): Promise<Conf
 
 function sameRemote(a: RemoteEntry | null, b: RemoteEntry): boolean {
 	if (!a) return false;
-	if (a.etag && b.etag) return a.etag === b.etag;
+	if (a.etag && b.etag) return sameEtag(a.etag, b.etag);
 	return a.size === b.size && a.lastModified === b.lastModified;
 }
 

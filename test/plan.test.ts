@@ -107,6 +107,14 @@ describe('plan: detecting remote changes', () => {
 		expect(run(L_SAME, P, sameEtagNewTime)).toEqual([]);
 	});
 
+	it('treats a weak ETag and the strong one with the same value as the same version', () => {
+		// Apache (Synology) answers W/"..." for a file written within the last second, "..." later.
+		const weakP = { ...P, remoteEtag: 'W/"e1"' };
+		expect(run(L_SAME, weakP, R_SAME)).toEqual([]);
+		expect(run(L_SAME, P, { ...R_SAME, etag: 'W/"e1"' })).toEqual([]);
+		expect(run(L_SAME, weakP, R_CHANGED)).toEqual([{ type: 'download', path: 'n.md' }]);
+	});
+
 	it('falls back to size and last-modified without an ETag', () => {
 		const p = { ...P, remoteEtag: undefined };
 		const noEtag = { ...R_SAME, etag: undefined };

@@ -21,6 +21,8 @@ export interface SelfTestOptions {
 	root: WebDavClient;
 	/** Deletes the temporary folder from the local vault. */
 	removeLocalFolder: (folder: string) => Promise<void>;
+	/** Pauses; tests pass one that doesn't wait. */
+	wait?: (ms: number) => Promise<void>;
 }
 
 const enc = new TextEncoder();
@@ -43,6 +45,7 @@ function clean(r: SyncResult, what: string): SyncResult {
  */
 export async function runSelfTest(options: SelfTestOptions): Promise<DiagLine[]> {
 	const lines: DiagLine[] = [];
+	const wait = options.wait ?? ((ms: number) => new Promise<void>((r) => window.setTimeout(r, ms)));
 	const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 	const dir = `${SELFTEST_PREFIX}${id}`;
 	const dbA = `obsync-selftest-a-${id}`;
@@ -94,6 +97,15 @@ export async function runSelfTest(options: SelfTestOptions): Promise<DiagLine[]>
 			await localA.write('a.md', bytes('alpha, edited'));
 			clean(await syncA(), 'sync');
 			expect((await remoteText('a.md')) === 'alpha, edited', 'the server still has the old version');
+		});
+
+		await step('Nothing to do a few seconds after an upload (server ETag settles)', async () => {
+			await localA.write('settle.md', bytes('settle'));
+			clean(await syncA(), 'sync');
+			// Apache's ETag for a file written within the last second is weak, W/"x"; later it is "x".
+			await wait(2000);
+			const r = clean(await syncA(), 'sync');
+			expect(r.actions.length === 0, `planned ${r.actions.map((a) => `${a.type} ${a.path}`).join(', ')}`);
 		});
 
 		lines.push({ text: 'Other device → this device' });

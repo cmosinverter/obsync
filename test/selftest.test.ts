@@ -14,6 +14,7 @@ describe('runSelfTest', () => {
 			client: (dir) =>
 				new WebDavClient({ baseUrl: `${inject('webdavRoot')}/${dir}`, username: 'test', password: 'test', transport: fetchTransport }),
 			root,
+			wait: () => Promise.resolve(),
 			removeLocalFolder: async (folder) => {
 				expect(folder).toMatch(/^_obsync-selftest-/);
 				for (const p of [...local.files.keys()]) local.remove(p);
@@ -21,7 +22,7 @@ describe('runSelfTest', () => {
 		});
 		const failed = lines.filter((l) => l.result !== undefined && l.result !== 'ok');
 		expect(failed).toEqual([]);
-		expect(lines.filter((l) => l.result === 'ok').length).toBeGreaterThanOrEqual(15);
+		expect(lines.filter((l) => l.result === 'ok').length).toBeGreaterThanOrEqual(16);
 		expect((await root.list('')).filter((e) => e.path.startsWith('_obsync-selftest-'))).toEqual([]);
 		expect(local.files.size).toBe(0);
 	});
