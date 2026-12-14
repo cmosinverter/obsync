@@ -4,6 +4,7 @@ import type { LocalFs } from './sync/local';
 import { acquireLock } from './sync/lock';
 import { makeExcluder } from './sync/exclude';
 import { MemoryFs } from './sync/memory-fs';
+import { listRemoteFiles } from './sync/remote-walk';
 import { adoptFolder, checkVaultIdentity, createVault } from './sync/vault-identity';
 import { PrefixedFs } from './sync/prefixed-fs';
 import { loadConflict, resolveConflict } from './sync/resolve';
@@ -191,10 +192,18 @@ export async function runSelfTest(options: SelfTestOptions): Promise<DiagLine[]>
 			expect((await remoteText('keep.md')) === 'keep, edited for the dry run', 'the real sync did not upload');
 		});
 		await step('Emptying the server asks first; declining changes nothing', async () => {
-			for (const f of await localA.list()) await localA.trash(f.path);
+			const before = (await localA.list()).map((f) => f.path);
+			for (const p of before) await localA.trash(p);
+			const left = (await localA.list()).map((f) => f.path);
+			const onServer = [...(await listRemoteFiles(remote)).keys()];
 			let asked = false;
 			await syncA({ confirmDeletes: async () => ((asked = true), false) }).then(
-				() => expect(false, 'the sync ran anyway'),
+				(r) =>
+					expect(
+						false,
+						`the sync ran anyway. Trashed here: ${before.join(', ') || '-'}; still listed here: ${left.join(', ') || '-'}; ` +
+							`on the server: ${onServer.join(', ') || '-'}; planned: ${r.actions.map((a) => `${a.type} ${a.path}`).join(', ') || '-'}`,
+					),
 				(e) => expect(e instanceof SyncAbortedError, `wrong error: ${String(e)}`),
 			);
 			expect(asked, 'did not ask');
