@@ -142,7 +142,11 @@ export class ObsyncSettingTab extends PluginSettingTab {
 					.setCta()
 					.onClick(async () => {
 						button.setDisabled(true).setButtonText('Syncing…');
-						await this.plugin.syncNow();
+						await this.plugin.syncNow({
+							onProgress: (text) => {
+								button.setButtonText(text.length > 24 ? `${text.slice(0, 23)}…` : text);
+							},
+						});
 						button.setDisabled(false).setButtonText('Sync');
 						// Redraw: the conflict list may have changed.
 						this.display();

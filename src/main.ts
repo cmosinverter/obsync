@@ -9,7 +9,7 @@ import { defaultDeviceName } from './device';
 import { describeError, SettingsError } from './errors';
 import { listVaultFolders } from './remote';
 import { DEFAULT_SETTINGS, ObsyncSettings, ObsyncSettingTab } from './settings';
-import { runSync, SyncAbortedError, type SyncContext, type SyncResult } from './sync/engine';
+import { runSync, SyncAbortedError, type SyncContext, type SyncProgress, type SyncResult } from './sync/engine';
 import { formatLogEntry, logPath } from './sync/sync-log';
 import { confirmDeletes } from './ui/confirm-deletes-modal';
 import { loadConflict, resolveConflict, type Resolution } from './sync/resolve';
@@ -319,7 +319,9 @@ export default class ObsyncPlugin extends Plugin {
 		}).open();
 	}
 
-	async syncNow(options: { dryRun?: boolean; auto?: SyncReason } = {}): Promise<void> {
+	async syncNow(
+		options: { dryRun?: boolean; auto?: SyncReason; onProgress?: (text: string) => void } = {},
+	): Promise<void> {
 		const auto = options.auto;
 		if (auto) {
 			// Automatic syncs stay out of the way: not before setup, not as dry runs.
@@ -334,6 +336,14 @@ export default class ObsyncPlugin extends Plugin {
 		this.statusEl?.setText(dryRun ? 'Obsync: previewing…' : 'Obsync: syncing…');
 		const startedAt = new Date();
 		this.log.info(`sync started (${auto ? `automatic: ${auto}` : 'manual'}${dryRun ? ', dry run' : ''})`);
+		// Manual syncs show progress in a notice; automatic ones only in the status bar (desktop).
+		const progressNotice = auto ? undefined : new Notice('Obsync: starting…', 0);
+		const onProgress = (p: SyncProgress) => {
+			const text = progressText(p);
+			progressNotice?.setMessage(`Obsync: ${text}`);
+			this.statusEl?.setText(`Obsync: ${text}`);
+			options.onProgress?.(text);
+		};
 		let outcome: SyncResult | Error;
 		try {
 			outcome = await this.withContext((ctx) =>
@@ -344,6 +354,7 @@ export default class ObsyncPlugin extends Plugin {
 					deleteLimits: { percent: this.settings.deletePercent, count: this.settings.deleteCount },
 					confirmDeletes: (info) => confirmDeletes(this.app, info),
 					exclude: makeExcluder(this.settings.excludePatterns),
+					onProgress,
 				}),
 			);
 		} catch (e) {
@@ -351,6 +362,7 @@ export default class ObsyncPlugin extends Plugin {
 		} finally {
 			this.syncing = false;
 			this.auto?.noteSynced();
+			progressNotice?.hide();
 		}
 		this.logOutcome(outcome, Date.now() - startedAt.getTime());
 		// Automatic syncs that found nothing to do would only fill the log.
@@ -669,5 +681,17 @@ class NameModal extends Modal {
 
 	onClose(): void {
 		this.contentEl.empty();
+	}
+}
+
+/** One line for the progress notice and status bar. */
+function progressText(p: SyncProgress): string {
+	switch (p.phase) {
+		case 'listing':
+			return p.done ? `reading the server… ${p.done} folders` : 'reading the server…';
+		case 'checking':
+			return `checking local files… ${p.done}/${p.total ?? '?'}`;
+		case 'transferring':
+			return p.path ? `${p.done + 1}/${p.total} · ${p.path}` : `${p.done}/${p.total} done`;
 	}
 }

@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, inject, it } from 'vitest';
-import { runSync, SyncAbortedError, type SyncOptions } from '../src/sync/engine';
+import { runSync, SyncAbortedError, type SyncOptions, type SyncProgress } from '../src/sync/engine';
 import { acquireLock, LOCK_PATH } from '../src/sync/lock';
 import { makeExcluder } from '../src/sync/exclude';
 import { openStateStore, type StateStore } from '../src/sync/state';
@@ -242,6 +242,26 @@ describe('runSync safety', () => {
 		// Removing the pattern later syncs them like new files, deleting nothing.
 		const later = await A.sync();
 		expect(later.actions.map((a) => a.type).sort()).toEqual(['download', 'upload']);
+	});
+
+	it('reports progress: listing, checking, then each action with done/total', async () => {
+		A.fs.set('a.md', 'a');
+		A.fs.set('sub/b.md', 'b');
+		await A.sync();
+		A.fs.set('a.md', 'a2');
+		A.fs.set('c.md', 'c');
+		const seen: SyncProgress[] = [];
+		await A.sync(undefined, { onProgress: (p) => seen.push({ ...p }) });
+		const phases = [...new Set(seen.map((p) => p.phase))];
+		expect(phases).toEqual(['listing', 'checking', 'transferring']);
+		const listing = seen.filter((p) => p.phase === 'listing');
+		expect(listing.at(-1)!.done).toBeGreaterThanOrEqual(2); // root and sub/
+		const transfers = seen.filter((p) => p.phase === 'transferring');
+		expect(transfers.map((p) => [p.done, p.total, p.path])).toEqual([
+			[0, 2, 'a.md'],
+			[1, 2, 'c.md'],
+			[2, 2, undefined],
+		]);
 	});
 
 	it('dry run plans everything and changes nothing anywhere', async () => {

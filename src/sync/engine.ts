@@ -41,6 +41,17 @@ export interface SyncOptions extends SyncContext {
 	lockTimeoutMs?: number;
 	/** Paths left alone on both sides; defaults to the built-in rules. */
 	exclude?: Excluder;
+	onProgress?: (progress: SyncProgress) => void;
+}
+
+export interface SyncProgress {
+	/** listing: server folders read (done); checking: local files compared; transferring: actions run. */
+	phase: 'listing' | 'checking' | 'transferring';
+	done: number;
+	/** Unknown while listing. */
+	total?: number;
+	/** The file being worked on, while transferring. */
+	path?: string;
 }
 
 const LOCK_REFRESH_MS = 2 * 60_000;
@@ -77,12 +88,17 @@ async function syncLocked(ctx: SyncOptions, clock: () => number, lock: Lock | un
 	const trashDir = trashDirFor(new Date(clock()));
 
 	const excluded = ctx.exclude ?? isExcluded;
+	const progress = ctx.onProgress ?? (() => undefined);
 	const prev = await state.loadAll();
-	const remote = await listRemoteFiles(client, excluded);
+	progress({ phase: 'listing', done: 0 });
+	const remote = await listRemoteFiles(client, excluded, (done) => progress({ phase: 'listing', done }));
 	const localFiles = new Map<string, LocalFile>();
 	for (const f of await local.list()) if (!excluded(f.path)) localFiles.set(f.path, f);
 
+	let checked = 0;
+	progress({ phase: 'checking', done: 0, total: localFiles.size });
 	for (const l of localFiles.values()) {
+		if (++checked % 50 === 0) progress({ phase: 'checking', done: checked, total: localFiles.size });
 		const p = prev.get(l.path);
 		if (p && needsHash(l, p)) {
 			try {
@@ -167,7 +183,9 @@ async function syncLocked(ctx: SyncOptions, clock: () => number, lock: Lock | un
 	}
 
 	let lastRefresh = clock();
+	let done = 0;
 	for (const action of actions) {
+		progress({ phase: 'transferring', done: done++, total: actions.length, path: action.path });
 		if (lock && clock() - lastRefresh > LOCK_REFRESH_MS) {
 			await lock.refresh();
 			lastRefresh = clock();
@@ -178,5 +196,6 @@ async function syncLocked(ctx: SyncOptions, clock: () => number, lock: Lock | un
 			result.errors.push({ path: action.path, message: e instanceof Error ? e.message : String(e) });
 		}
 	}
+	progress({ phase: 'transferring', done, total: actions.length });
 	return result;
 }

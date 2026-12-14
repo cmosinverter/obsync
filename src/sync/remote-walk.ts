@@ -7,9 +7,15 @@ import { isExcluded, type Excluder } from './exclude';
  * since Synology doesn't support Depth: infinity. Excluded folders aren't entered.
  * Any failure throws: a partial listing would look like remote deletions.
  */
-export async function listRemoteFiles(client: WebDavClient, excluded: Excluder = isExcluded): Promise<Map<string, RemoteEntry>> {
+export async function listRemoteFiles(
+	client: WebDavClient,
+	excluded: Excluder = isExcluded,
+	/** Called after each folder, with the number of folders listed so far. */
+	onFolder?: (listed: number) => void,
+): Promise<Map<string, RemoteEntry>> {
 	const files = new Map<string, RemoteEntry>();
 	const queue = [''];
+	let listed = 0;
 	while (queue.length > 0) {
 		const dir = queue.shift()!;
 		for (const entry of await client.list(dir)) {
@@ -17,6 +23,7 @@ export async function listRemoteFiles(client: WebDavClient, excluded: Excluder =
 			if (entry.isDir) queue.push(entry.path);
 			else files.set(entry.path, entry);
 		}
+		onFolder?.(++listed);
 	}
 	return files;
 }
