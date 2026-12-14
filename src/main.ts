@@ -1,4 +1,5 @@
-import { FuzzySuggestModal, Modal, Notice, Plugin, Setting } from 'obsidian';
+import { FuzzySuggestModal, Modal, Notice, Plugin, Setting, TFolder } from 'obsidian';
+import { runSelfTest } from './selftest';
 import { formatDiagnostics, runMoveDiagnostics } from './diagnose';
 import { defaultDeviceName } from './device';
 import { describeError, SettingsError } from './errors';
@@ -50,6 +51,11 @@ export default class ObsyncPlugin extends Plugin {
 			callback: () => this.chooseConflict(),
 		});
 		this.addCommand({
+			id: 'self-test',
+			name: 'Run self-test (syncs test files in temporary folders)',
+			callback: () => void this.selfTest(),
+		});
+		this.addCommand({
 			id: 'diagnose-server',
 			name: 'Diagnose server (tries moves in a temporary folder)',
 			callback: () => void this.diagnoseServer(),
@@ -62,7 +68,7 @@ export default class ObsyncPlugin extends Plugin {
 	 * A client rooted at the shared folder (no vault) or at the bound vault folder.
 	 * Throws a SettingsError whose message tells the user what to fix in the settings.
 	 */
-	createClient(scope: 'root' | 'vault', plain = false): WebDavClient {
+	createClient(scope: 'root' | 'vault', plain = false, subdir?: string): WebDavClient {
 		const { serverUrl, username, password, remoteVault } = this.settings;
 		const urlProblem = checkServerUrl(serverUrl);
 		if (urlProblem) throw new SettingsError(urlProblem);
@@ -72,6 +78,7 @@ export default class ObsyncPlugin extends Plugin {
 			if (!remoteVault) throw new SettingsError('Choose a remote vault folder in the Obsync settings.');
 			baseUrl += `/${encodePath(remoteVault)}`;
 		}
+		if (subdir) baseUrl += `/${encodePath(subdir)}`;
 		const transport = plain ? obsidianTransportPlain : obsidianTransport;
 		return new WebDavClient({ baseUrl, username, password, transport });
 	}
@@ -228,6 +235,38 @@ export default class ObsyncPlugin extends Plugin {
 		} catch (e) {
 			const message = e instanceof Error && e.name === 'ConflictChangedError' ? e.message : describeError(e);
 			new Notice(`Obsync: cannot open the conflict for ${path}. ${message}`, 0);
+		}
+	}
+
+	/** Runs sync scenarios on this device against the server, in temporary folders. */
+	async selfTest(): Promise<void> {
+		if (this.syncing) {
+			new Notice('Obsync: a sync is running; try the self-test when it is done.');
+			return;
+		}
+		this.syncing = true;
+		const notice = new Notice('Obsync: running the self-test, about 30 seconds…', 0);
+		try {
+			const vault = this.app.vault;
+			const lines = await runSelfTest({
+				local: () => new ObsidianFs(vault),
+				client: (dir) => this.createClient('root', false, dir),
+				root: this.createClient('root'),
+				removeLocalFolder: async (folder) => {
+					const f = vault.getAbstractFileByPath(folder);
+					// Test files, not the user's: removed for good rather than trashed.
+					if (f instanceof TFolder) await vault.delete(f, true);
+				},
+			});
+			const failed = lines.filter((l) => l.result !== undefined && l.result !== 'ok').length;
+			const passed = lines.filter((l) => l.result === 'ok').length;
+			const title = failed ? `Obsync self-test: ${failed} failed, ${passed} passed` : `Obsync self-test: all ${passed} passed`;
+			new TextModal(this.app, title, `Obsync ${this.manifest.version}\n${formatDiagnostics(lines)}`).open();
+		} catch (e) {
+			new Notice(`Obsync: self-test could not start. ${describeError(e)}`, 0);
+		} finally {
+			this.syncing = false;
+			notice.hide();
 		}
 	}
 

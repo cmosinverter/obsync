@@ -62,3 +62,13 @@ class IdbStateStore implements StateStore {
 		this.db.close();
 	}
 }
+
+/** Removes a state database entirely (used by the self-test to clean up). */
+export function deleteStateStore(name: string): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const req = indexedDB.deleteDatabase(name);
+		req.onsuccess = () => resolve();
+		req.onerror = () => reject(failure(req.error));
+		req.onblocked = () => resolve();
+	});
+}

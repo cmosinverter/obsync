@@ -6,7 +6,7 @@ import { openStateStore, type StateStore } from '../src/sync/state';
 import { WebDavClient } from '../src/webdav/client';
 import type { Transport } from '../src/webdav/transport';
 import { fetchTransport } from './helpers/fetch-transport';
-import { MemoryFs } from './helpers/memory-fs';
+import { MemoryFs } from '../src/sync/memory-fs';
 
 const dec = new TextDecoder();
 let n = 0;

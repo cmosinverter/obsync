@@ -5,7 +5,7 @@ import { loadConflict, resolveConflict, ConflictChangedError } from '../src/sync
 import { openStateStore, type StateStore } from '../src/sync/state';
 import { WebDavClient } from '../src/webdav/client';
 import { fetchTransport } from './helpers/fetch-transport';
-import { MemoryFs } from './helpers/memory-fs';
+import { MemoryFs } from '../src/sync/memory-fs';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();

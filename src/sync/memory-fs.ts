@@ -1,6 +1,6 @@
-// An in-memory vault standing in for Obsidian's, so the sync engine can be tested without Obsidian.
-import type { LocalFs, LocalStat } from '../../src/sync/local';
-import type { LocalFile } from '../../src/sync/types';
+// An in-memory vault: the second device in the self-test, and a stand-in for Obsidian in tests.
+import type { LocalFs, LocalStat } from './local';
+import type { LocalFile } from './types';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -13,7 +13,7 @@ export class MemoryFs implements LocalFs {
 	afterList?: () => void;
 
 	set(path: string, text: string) {
-		this.files.set(path, { data: enc.encode(text).buffer as ArrayBuffer, mtime: (this.clock += 1000) });
+		this.files.set(path, { data: enc.encode(text).buffer, mtime: (this.clock += 1000) });
 	}
 
 	text(path: string): string | undefined {
