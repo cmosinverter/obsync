@@ -2,7 +2,7 @@
 import { uploadFile } from '../remote';
 import type { WebDavClient } from '../webdav/client';
 import type { RemoteEntry } from '../webdav/propfind';
-import { conflictPath, timestamp } from './conflict-name';
+import { timestamp } from './timestamp';
 import { sha256 } from './hash';
 import type { LocalFs, LocalStat } from './local';
 import type { StateStore } from './state';
@@ -12,7 +12,7 @@ export interface SyncContext {
 	local: LocalFs;
 	client: WebDavClient;
 	state: StateStore;
-	/** Goes into conflict file names. */
+	/** Named in the divider when both versions of a conflict are kept in one file. */
 	deviceName: string;
 	now?: () => Date;
 }
@@ -63,17 +63,4 @@ export async function moveRemoteToTrash(client: WebDavClient, path: string, tras
 	const slash = path.lastIndexOf('/');
 	await client.ensureDir(slash < 0 ? trashDir : `${trashDir}/${path.slice(0, slash)}`);
 	await client.move(path, `${trashDir}/${path}`, { overwrite: true });
-}
-
-/** Saves the server's version next to the file as a conflict copy, on both sides. Returns its path. */
-export async function saveConflictCopy(ctx: SyncContext, path: string, remoteData: ArrayBuffer, at: Date) {
-	let copy = conflictPath(path, ctx.deviceName, at);
-	for (let i = 2; (await ctx.local.stat(copy)) !== null; i++) {
-		copy = conflictPath(path, `${ctx.deviceName}-${i}`, at);
-	}
-	await ctx.local.write(copy, remoteData);
-	await uploadFile(ctx.client, copy, remoteData);
-	const st = await ctx.local.stat(copy);
-	if (st) await ctx.state.put(recordOf(copy, st, await sha256(remoteData), await ctx.client.stat(copy)));
-	return copy;
 }

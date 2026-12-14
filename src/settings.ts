@@ -15,7 +15,7 @@ export interface ObsyncSettings {
 	 * stage 5 replaces this with a picker that also checks .vault.json.
 	 */
 	remoteVault: string;
-	/** Used in conflict file names; empty = a default from the platform (iPad, Windows, ...). */
+	/** Named in conflict dividers; empty = a default from the platform (iPad, Windows, ...). */
 	deviceName: string;
 }
 
@@ -134,7 +134,7 @@ export class ObsyncSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName('Device name')
-			.setDesc('Appears in the names of conflict copies made on this device.')
+			.setDesc('Named in the divider when a conflict keeps both versions in one file.')
 			.addText((text) =>
 				text
 					.setPlaceholder(defaultDeviceName())

@@ -1,12 +1,12 @@
 import type { RemoteEntry } from '../webdav/propfind';
 import { uploadFile } from '../remote';
+import { combineVersions } from './combine';
 import { sha256 } from './hash';
 import type { LocalStat } from './local';
 import {
 	moveRemoteToTrash,
 	recordOf,
 	sameStat,
-	saveConflictCopy,
 	trashDirFor,
 	uploadAndRecord,
 	writeAndRecord,
@@ -71,18 +71,35 @@ export async function resolveConflict(ctx: SyncContext, v: ConflictVersions, cho
 		case 'keepRemote':
 			await ctx.local.trash(path);
 			return writeAndRecord(ctx, path, v.remote, v.remoteEntry);
-		case 'keepBoth':
-			await saveConflictCopy(ctx, path, v.remote, at);
-			return uploadAndRecord(ctx, path);
-		case 'merged': {
-			await ctx.local.trash(path);
-			await ctx.local.write(path, choice.content);
-			await moveRemoteToTrash(ctx.client, path, trashDirFor(at));
-			await uploadFile(ctx.client, path, choice.content);
-			const st = await ctx.local.stat(path);
-			if (!st) throw new Error('file missing right after writing it');
-			await ctx.state.put(recordOf(path, st, await sha256(choice.content), await ctx.client.stat(path)));
-			return;
+		case 'keepBoth': {
+			const localText = decodeText(v.local);
+			const remoteText = decodeText(v.remote);
+			if (localText === null || remoteText === null) {
+				throw new Error('Keep both works only for text files; choose one version instead.');
+			}
+			const combined = combineVersions(localText, remoteText, ctx.deviceName, at);
+			return replaceBothSides(ctx, path, new TextEncoder().encode(combined).buffer, at);
 		}
+		case 'merged':
+			return replaceBothSides(ctx, path, choice.content, at);
 	}
+}
+
+function decodeText(data: ArrayBuffer): string | null {
+	try {
+		return new TextDecoder('utf-8', { fatal: true }).decode(data);
+	} catch {
+		return null;
+	}
+}
+
+/** Puts new content at path on both sides; both old versions go to their trash. */
+async function replaceBothSides(ctx: SyncContext, path: string, content: ArrayBuffer, at: Date) {
+	await ctx.local.trash(path);
+	await ctx.local.write(path, content);
+	await moveRemoteToTrash(ctx.client, path, trashDirFor(at));
+	await uploadFile(ctx.client, path, content);
+	const st = await ctx.local.stat(path);
+	if (!st) throw new Error('file missing right after writing it');
+	await ctx.state.put(recordOf(path, st, await sha256(content), await ctx.client.stat(path)));
 }

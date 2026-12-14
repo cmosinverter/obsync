@@ -68,13 +68,13 @@ export class ConflictModal extends Modal {
 
 		new Setting(contentEl)
 			.addButton((b) => b.setButtonText("Keep this device's").setCta().onClick(() => void choose({ kind: 'keepLocal' })))
-			.addButton((b) => b.setButtonText("Keep the server's").onClick(() => void choose({ kind: 'keepRemote' })))
-			.addButton((b) => b.setButtonText('Keep both').onClick(() => void choose({ kind: 'keepBoth' })));
+			.addButton((b) => b.setButtonText("Keep the server's").onClick(() => void choose({ kind: 'keepRemote' })));
 
 		if (isText) {
-			new Setting(contentEl).addButton((b) =>
-				b.setButtonText('Merge by hand…').onClick(() => this.showMergeEditor(localText, remoteText)),
-			);
+			new Setting(contentEl)
+				.setDesc("Keep both: puts this device's version, a divider, then the server's version into this one file.")
+				.addButton((b) => b.setButtonText('Keep both in this file').onClick(() => void choose({ kind: 'keepBoth' })))
+				.addButton((b) => b.setButtonText('Merge by hand…').onClick(() => this.showMergeEditor(localText, remoteText)));
 		}
 	}
 

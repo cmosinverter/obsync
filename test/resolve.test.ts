@@ -94,16 +94,30 @@ describe('resolveConflict', () => {
 		expect((await B.sync()).actions).toEqual([]);
 	});
 
-	it('keep both: the server version is saved as a conflict copy on both sides', async () => {
+	it('keep both: one file with both versions, no extra files, on both sides', async () => {
 		await resolveConflict(B.ctx, await loadConflict(B.ctx, 'a.md'), { kind: 'keepBoth' });
 		await A.sync();
-		const expected = {
-			'a.conflict-B-20261213-120000.md': 'edit A',
-			'a.md': 'edit B!',
-			'keep.md': 'keeps the vault non-empty',
-		};
-		expect(B.fs.snapshot()).toEqual(expected);
-		expect(A.fs.snapshot()).toEqual(expected);
+		const combined = B.fs.text('a.md')!;
+		expect(combined.startsWith('edit B!')).toBe(true);
+		expect(combined.endsWith('edit A')).toBe(true);
+		expect(Object.keys(B.fs.snapshot())).toEqual(['a.md', 'keep.md']);
+		expect(A.fs.snapshot()).toEqual(B.fs.snapshot());
+		expect(await remoteText('a.md')).toBe(combined);
+		expect((await B.sync()).actions).toEqual([]);
+	});
+
+	it('keep both is refused for binary files, changing nothing', async () => {
+		const bin = (b: number[]) => new Uint8Array(b).buffer as ArrayBuffer;
+		await A.fs.write('img.bin', bin([0xff, 0xfe, 1]));
+		await A.sync();
+		await B.sync();
+		await A.fs.write('img.bin', bin([0xff, 0xfe, 2]));
+		await B.fs.write('img.bin', bin([0xff, 0xfe, 3, 3]));
+		await A.sync();
+		expect((await B.sync()).conflicts).toContain('img.bin');
+		const v = await loadConflict(B.ctx, 'img.bin');
+		await expect(resolveConflict(B.ctx, v, { kind: 'keepBoth' })).rejects.toThrow(/text/);
+		expect(new Uint8Array(await B.fs.read('img.bin'))).toEqual(new Uint8Array([0xff, 0xfe, 3, 3]));
 	});
 
 	it('merged: both sides get the merged text, the old versions are kept in the trash', async () => {
