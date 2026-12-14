@@ -9,10 +9,23 @@ export class WebDavError extends Error {
 		readonly method: string,
 		readonly path: string,
 		readonly status: number,
+		/** The server's explanation from the response body, as plain text (may be empty). */
+		readonly detail = '',
 	) {
-		super(`WebDAV ${method} ${path || '/'} failed: HTTP ${status}`);
+		super(`WebDAV ${method} ${path || '/'} failed: HTTP ${status}${detail ? ` (${detail})` : ''}`);
 		this.name = 'WebDavError';
 	}
+}
+
+/** Plain text of an error response body (HTML or XML), shortened. */
+function errorDetail(body: ArrayBuffer): string {
+	const text = new TextDecoder()
+		.decode(body)
+		.replace(/<style[\s\S]*?<\/style>/gi, ' ')
+		.replace(/<[^>]*>/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim();
+	return text.length > 200 ? `${text.slice(0, 200)}…` : text;
 }
 
 export interface WebDavClientOptions {
@@ -149,7 +162,9 @@ export class WebDavClient {
 			body: options.body,
 		});
 		const ok = res.status >= 200 && res.status < 300;
-		if (!ok && !options.allow?.includes(res.status)) throw new WebDavError(method, path, res.status);
+		if (!ok && !options.allow?.includes(res.status)) {
+			throw new WebDavError(method, path, res.status, errorDetail(res.body));
+		}
 		return res;
 	}
 }

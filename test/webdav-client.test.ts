@@ -102,6 +102,15 @@ describe('WebDavClient', () => {
 		expect(err).toMatchObject({ status: 404, method: 'GET' });
 	});
 
+	it("includes the server's explanation in the error", async () => {
+		await client.put('a.md', 'a');
+		await client.put('b.md', 'b');
+		const err = (await client.move('a.md', 'b.md').catch((e: unknown) => e)) as WebDavError;
+		expect(err.status).toBe(412);
+		expect(err.detail).toBeTruthy();
+		expect(err.message).toContain(err.detail);
+	});
+
 	it('throws 401 with a wrong password', async () => {
 		const bad = new WebDavClient({
 			baseUrl: inject('webdavRoot'),
