@@ -14,6 +14,8 @@ import { formatLogEntry, logPath } from './sync/sync-log';
 import { confirmDeletes } from './ui/confirm-deletes-modal';
 import { loadConflict, resolveConflict, type Resolution } from './sync/resolve';
 import { ConflictModal } from './ui/conflict-modal';
+import { ApplySetupModal, PasteSetupModal, ShowSetupModal } from './ui/setup-modals';
+import { SETUP_ACTION, type SharedSettings } from './setup-link';
 import { sha256 } from './sync/hash';
 import { ObsidianFs } from './sync/obsidian-local';
 import { deleteStateStore, openStateStore } from './sync/state';
@@ -40,6 +42,7 @@ export default class ObsyncPlugin extends Plugin {
 	pendingConflicts: string[] = [];
 	private statusEl?: HTMLElement;
 	private auto?: AutoSync;
+	private settingTab?: ObsyncSettingTab;
 	/** The last message an automatic sync showed, so the same problem isn't shown every few minutes. */
 	private lastAutoMessage = '';
 	/** Copied by the user from the settings when something goes wrong. */
@@ -48,7 +51,8 @@ export default class ObsyncPlugin extends Plugin {
 	async onload() {
 		await this.loadSettings();
 		await this.startLog();
-		this.addSettingTab(new ObsyncSettingTab(this.app, this));
+		this.settingTab = new ObsyncSettingTab(this.app, this);
+		this.addSettingTab(this.settingTab);
 
 		this.addRibbonIcon('refresh-cw', 'Obsync: sync now', () => void this.syncNow());
 		this.addCommand({
@@ -80,6 +84,20 @@ export default class ObsyncPlugin extends Plugin {
 			id: 'diagnose-server',
 			name: 'Diagnose server (tries moves in a temporary folder)',
 			callback: () => void this.diagnoseServer(),
+		});
+		this.addCommand({
+			id: 'set-up-another-device',
+			name: 'Set up another device (show QR code)',
+			callback: () => this.showSetup(),
+		});
+		this.addCommand({
+			id: 'use-setup-link',
+			name: 'Use a setup link from another device',
+			callback: () => this.pasteSetup(),
+		});
+		this.registerObsidianProtocolHandler(SETUP_ACTION, (data) => {
+			this.log.info('opened a setup link');
+			new ApplySetupModal(this, { d: data.d, e: data.e }).open();
 		});
 		// The status bar exists on desktop only.
 		this.statusEl = this.addStatusBarItem();
@@ -317,6 +335,53 @@ export default class ObsyncPlugin extends Plugin {
 			}
 			onDone();
 		}).open();
+	}
+
+	/** Shows this device's settings as a QR code for another device. */
+	showSetup(): void {
+		if (!this.settings.serverUrl || !this.settings.remoteVault) {
+			new Notice('Obsync: set up this device first, including the remote vault.');
+			return;
+		}
+		new ShowSetupModal(this).open();
+	}
+
+	pasteSetup(): void {
+		new PasteSetupModal(this).open();
+	}
+
+	/**
+	 * Takes over settings from another device once they work: signs in and checks the vault
+	 * before saving anything. Returns an error message, or null when done.
+	 */
+	async applySetup(shared: SharedSettings, password: string): Promise<string | null> {
+		if (this.syncing) return 'A sync is running; try again when it finishes.';
+		// Keeps automatic syncs away while the settings change.
+		this.syncing = true;
+		try {
+			if (!password) return 'Enter the password.';
+			const client = new WebDavClient({
+				baseUrl: `${shared.serverUrl}/${REMOTE_ROOT}/${encodePath(shared.remoteVault)}`,
+				username: shared.username,
+				password,
+				transport: obsidianTransport,
+			});
+			if (shared.vaultId) await checkVaultIdentity(client, shared.vaultId);
+			else await client.list('');
+			await this.setPassword(password);
+			Object.assign(this.settings, shared);
+			this.pendingConflicts = [];
+			await this.saveSettings();
+			// The settings may be open behind the dialog, still showing the old values.
+			if (this.settingTab?.containerEl.isShown()) this.settingTab.display();
+			this.log.info(`set up from another device: remote vault ${shared.remoteVault} (${shared.vaultId || 'not linked yet'})`);
+			return null;
+		} catch (e) {
+			this.log.error('setting up from another device failed', e);
+			return e instanceof SyncAbortedError ? e.message : describeError(e);
+		} finally {
+			this.syncing = false;
+		}
 	}
 
 	async syncNow(

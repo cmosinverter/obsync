@@ -26,7 +26,17 @@ In **Settings → Obsync**, enter the server URL, username and password, then pr
 
 The first sync never deletes anything. Files that exist on only one side are copied to the other side.
 
-To add another device, install Obsync there, enter the same details and choose the same remote vault.
+### Adding another device
+
+1. On the new device, install and enable Obsync, and keep the vault you want to sync open in Obsidian.
+2. On a device that syncs already, press **Show QR code** in **Settings → Obsync**.
+3. Scan the code with the new device's camera, open the link in Obsidian, check the server and vault it shows, and confirm.
+
+If scanning doesn't work, use **Copy link**, send the link to the new device and press **Paste link** in its Obsync settings.
+
+By default the code leaves out the password, which you enter on the new device. With **Include the password**, the link is encrypted (AES-256-GCM) and the new device asks for the code shown under the QR code. The device name and id are never carried over.
+
+You can also enter the same details by hand and choose the same remote vault.
 
 ## How it works
 
