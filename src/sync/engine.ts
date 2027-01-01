@@ -4,6 +4,7 @@ import { sha256 } from './hash';
 import { DEFAULT_DELETE_LIMITS, needsDeleteConfirmation, type DeleteLimits } from './delete-limit';
 import { acquireLock, type Lock } from './lock';
 import {
+	assertRemoteUnchanged,
 	moveRemoteToTrash,
 	SyncAbortedError,
 	recordOf,
@@ -86,6 +87,8 @@ export async function runSync(ctx: SyncOptions): Promise<SyncResult> {
 async function syncLocked(ctx: SyncOptions, clock: () => number, lock: Lock | undefined): Promise<SyncResult> {
 	const { local, client, state } = ctx;
 	const trashDir = trashDirFor(new Date(clock()));
+	// From when the lock was taken: listing, hashing and the delete question count too.
+	let lastRefresh = clock();
 
 	const excluded = ctx.exclude ?? isExcluded;
 	const progress = ctx.onProgress ?? (() => undefined);
@@ -147,13 +150,14 @@ async function syncLocked(ctx: SyncOptions, clock: () => number, lock: Lock | un
 		const r = remote.get(path) as RemoteEntry;
 		switch (action.type) {
 			case 'upload':
-				return uploadAndRecord(ctx, path);
+				return uploadAndRecord(ctx, path, remote.get(path) ?? null);
 			case 'download': {
 				const data = await client.get(path);
 				await assertLocalUnchanged(path);
 				return writeAndRecord(ctx, path, data, r);
 			}
 			case 'deleteRemote':
+				await assertRemoteUnchanged(client, path, r);
 				await moveRemoteToTrash(client, path, trashDir);
 				return state.delete(path);
 			case 'deleteLocal':
@@ -182,7 +186,6 @@ async function syncLocked(ctx: SyncOptions, clock: () => number, lock: Lock | un
 		}
 	}
 
-	let lastRefresh = clock();
 	let done = 0;
 	for (const action of actions) {
 		progress({ phase: 'transferring', done: done++, total: actions.length, path: action.path });

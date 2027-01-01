@@ -25,10 +25,21 @@ function trimSlashes(path: string): string {
 
 /**
  * Parses a 207 Multi-Status body. basePath is the URL path the client's paths are relative to,
- * e.g. "/obsidian"; responses outside it are dropped.
+ * e.g. "/obsidian"; responses outside it are dropped. Throws if the body isn't a complete
+ * Multi-Status document: read as an empty listing, it would look like deleted files.
  */
 export function parseMultistatus(xml: string, basePath: string): RemoteEntry[] {
 	const doc = new DOMParser().parseFromString(xml, 'application/xml');
+	// Browsers report malformed XML as a parsererror element, possibly beside what they could read.
+	const root = doc.documentElement as Element | null;
+	if (
+		!root ||
+		root.namespaceURI !== DAV ||
+		root.localName !== 'multistatus' ||
+		doc.getElementsByTagName('parsererror').length > 0
+	) {
+		throw new Error('not a valid WebDAV listing');
+	}
 	const base = trimSlashes(decodePath(basePath));
 	const entries: RemoteEntry[] = [];
 

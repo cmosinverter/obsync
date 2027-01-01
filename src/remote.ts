@@ -25,6 +25,8 @@ export async function uploadFile(
 	client: WebDavClient,
 	path: string,
 	data: string | ArrayBuffer,
+	/** Called right before the file is moved into place; throwing cancels the upload. */
+	beforeReplace?: () => Promise<void>,
 ): Promise<void> {
 	const tmp = `${TMP_DIR}/${Date.now()}-${Math.random().toString(36).slice(2)}`;
 	await client.ensureDir(TMP_DIR);
@@ -32,6 +34,7 @@ export async function uploadFile(
 	try {
 		const parent = parentOf(path);
 		if (parent) await client.ensureDir(parent);
+		await beforeReplace?.();
 		await client.move(tmp, path, { overwrite: true });
 	} catch (e) {
 		await client.delete(tmp).catch(() => undefined);

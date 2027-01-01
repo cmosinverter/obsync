@@ -18,7 +18,11 @@ export interface Me {
 }
 
 export interface Lock {
-	/** Rewrites the lock's time, so a long sync isn't mistaken for an abandoned one. */
+	/**
+	 * Rewrites the lock's time, so a long sync isn't mistaken for an abandoned one.
+	 * Throws SyncAbortedError if the lock is no longer ours: another device took over while
+	 * this one was suspended, so everything planned so far may be out of date.
+	 */
 	refresh(): Promise<void>;
 	/** Removes the lock if it is still ours. */
 	release(): Promise<void>;
@@ -75,7 +79,16 @@ export async function acquireLock(
 	}
 
 	return {
-		refresh: write,
+		async refresh() {
+			const current = await readLock(client);
+			if (current?.deviceId !== me.deviceId) {
+				throw new SyncAbortedError(
+					`This sync was paused for too long and ${current?.deviceName ?? 'another device'} took over. ` +
+						'The remaining files were left alone; sync again.',
+				);
+			}
+			await write();
+		},
 		async release() {
 			const current = await readLock(client);
 			if (current?.deviceId === me.deviceId) await client.delete(LOCK_PATH);

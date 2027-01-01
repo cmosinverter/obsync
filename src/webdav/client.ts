@@ -71,7 +71,12 @@ export class WebDavClient {
 	async list(dir: string): Promise<RemoteEntry[]> {
 		const path = cleanPath(dir);
 		const res = await this.propfind(path, '1');
-		return parseMultistatus(this.text(res), this.basePath).filter((e) => e.path !== path);
+		const entries = this.parse(res, path);
+		// The folder itself is always listed; without it the answer is about something else.
+		if (!entries.some((e) => e.path === path)) {
+			throw new WebDavError('PROPFIND', path, res.status, 'the answer does not include the folder itself');
+		}
+		return entries.filter((e) => e.path !== path);
 	}
 
 	/** The entry at path, or null if nothing is there. */
@@ -83,7 +88,7 @@ export class WebDavClient {
 			allow: [404],
 		});
 		if (res.status === 404) return null;
-		return parseMultistatus(this.text(res), this.basePath).find((e) => e.path === clean) ?? null;
+		return this.parse(res, clean).find((e) => e.path === clean) ?? null;
 	}
 
 	async get(path: string): Promise<ArrayBuffer> {
@@ -140,8 +145,16 @@ export class WebDavClient {
 		return `${this.baseUrl}${encoded}${trailingSlash ? '/' : ''}`;
 	}
 
-	private text(res: HttpResponse): string {
-		return new TextDecoder().decode(res.body);
+	/** Any answer but a complete 207 listing throws, e.g. a proxy's or login page sent with 200. */
+	private parse(res: HttpResponse, path: string): RemoteEntry[] {
+		if (res.status !== 207) {
+			throw new WebDavError('PROPFIND', path, res.status, 'expected a 207 WebDAV listing');
+		}
+		try {
+			return parseMultistatus(new TextDecoder().decode(res.body), this.basePath);
+		} catch (e) {
+			throw new WebDavError('PROPFIND', path, res.status, e instanceof Error ? e.message : String(e));
+		}
 	}
 
 	private async request(

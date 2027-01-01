@@ -59,4 +59,18 @@ describe('sync lock', () => {
 		now = 15 * MIN;
 		await expect(acquireLock(client, B, () => now)).rejects.toThrow(/Windows/);
 	});
+
+	it('refresh refuses once another device has taken over, and leaves its lock alone', async () => {
+		const old = await acquireLock(client, A, () => 0);
+		await acquireLock(client, B, () => 11 * MIN);
+		await expect(old.refresh()).rejects.toThrow(/iPad took over/);
+		await expect(acquireLock(client, A, () => 12 * MIN)).rejects.toThrow(/iPad/);
+	});
+
+	it('refresh refuses when the other device has already finished', async () => {
+		const old = await acquireLock(client, A, () => 0);
+		await (await acquireLock(client, B, () => 11 * MIN)).release();
+		await expect(old.refresh()).rejects.toThrow(SyncAbortedError);
+		expect(await client.stat(LOCK_PATH)).toBeNull();
+	});
 });
