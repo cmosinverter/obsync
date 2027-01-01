@@ -1,7 +1,7 @@
 // Steps shared by the sync engine and conflict resolution.
 import { uploadFile } from '../remote';
 import type { WebDavClient } from '../webdav/client';
-import type { RemoteEntry } from '../webdav/propfind';
+import { sameEtag, type RemoteEntry } from '../webdav/propfind';
 import { timestamp } from './timestamp';
 import { sha256 } from './hash';
 import type { LocalFs, LocalStat } from './local';
@@ -17,7 +17,7 @@ export interface SyncContext {
 	now?: () => Date;
 }
 
-/** The sync stopped before changing anything, because going on looked dangerous or was declined. */
+/** The sync stopped because going on looked dangerous or was declined; the message says what was done. */
 export class SyncAbortedError extends Error {
 	constructor(message: string) {
 		super(message);
@@ -31,6 +31,20 @@ export class SkipError extends Error {}
 export const sameStat = (a: LocalStat | null | undefined, b: LocalStat | null | undefined) =>
 	!a || !b ? !a && !b : a.size === b.size && a.mtime === b.mtime;
 
+/** Whether two looks at a remote path saw the same version (null = no file there). */
+export function sameRemote(a: RemoteEntry | null, b: RemoteEntry | null): boolean {
+	if (!a || !b) return !a && !b;
+	if (a.etag && b.etag) return sameEtag(a.etag, b.etag);
+	return a.size === b.size && a.lastModified === b.lastModified;
+}
+
+/** Skips the file unless the server still has the version the sync was planned with. */
+export async function assertRemoteUnchanged(client: WebDavClient, path: string, expected: RemoteEntry | null) {
+	if (!sameRemote(await client.stat(path), expected)) {
+		throw new SkipError('changed on the server during the sync; will retry next time');
+	}
+}
+
 export function recordOf(path: string, l: LocalStat, hash: string, r: RemoteEntry | null): SyncRecord {
 	return {
 		path,
@@ -43,14 +57,20 @@ export function recordOf(path: string, l: LocalStat, hash: string, r: RemoteEntr
 	};
 }
 
-/** Uploads the local file and records it; skips if it changes while being read. */
-export async function uploadAndRecord(ctx: SyncContext, path: string): Promise<void> {
+/**
+ * Uploads the local file and records it; skips if it changes while being read, or if the
+ * server no longer has the expected version (null = no file; undefined = don't check).
+ */
+export async function uploadAndRecord(ctx: SyncContext, path: string, expected?: RemoteEntry | null): Promise<void> {
 	const before = await ctx.local.stat(path);
 	const data = await ctx.local.read(path);
 	if (!before || !sameStat(await ctx.local.stat(path), before)) {
 		throw new SkipError('changed locally during the sync; will retry next time');
 	}
-	await uploadFile(ctx.client, path, data);
+	// Checked after the upload itself, which can take long, right before it replaces the file.
+	await uploadFile(ctx.client, path, data, async () => {
+		if (expected !== undefined) await assertRemoteUnchanged(ctx.client, path, expected);
+	});
 	await ctx.state.put(recordOf(path, before, await sha256(data), await ctx.client.stat(path)));
 }
 

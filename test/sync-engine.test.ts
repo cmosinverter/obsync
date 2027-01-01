@@ -298,3 +298,103 @@ describe('runSync safety', () => {
 		expect(A.fs.text('a.md')).toBe('typed during sync');
 	});
 });
+
+describe('a device suspended in the middle of a sync', () => {
+	const T0 = new Date(2026, 11, 13, 12, 0, 0).getTime();
+
+	/** A syncs; when its first request matching `when` is about to go out, `meanwhile` runs first. */
+	function interrupted(when: (req: Parameters<Transport>[0]) => boolean, meanwhile: () => Promise<unknown>): Transport {
+		let fired = false;
+		return async (req) => {
+			if (!fired && when(req)) {
+				fired = true;
+				await meanwhile();
+			}
+			return fetchTransport(req);
+		};
+	}
+
+	beforeEach(async () => {
+		A.fs.set('a.md', 'a1');
+		A.fs.set('b.md', 'b1');
+		await A.sync();
+		await B.sync();
+	});
+
+	it("does not overwrite what another device synced after taking over the lock", async () => {
+		A.fs.set('a.md', 'a2 from A');
+		A.fs.set('b.md', 'b2 from A');
+		B.fs.set('b.md', 'b2 from B!');
+		let t = T0;
+		const now = () => new Date(t);
+		const transport = interrupted((r) => r.method === 'MOVE', async () => {
+			t += 11 * 60_000;
+			await B.sync(undefined, { now });
+		});
+		await expect(A.sync(transport, { now })).rejects.toThrow(SyncAbortedError);
+		expect(await remoteText('b.md')).toBe('b2 from B!');
+		expect((await A.sync(undefined, { now })).conflicts).toEqual(['b.md']);
+		expect(A.fs.snapshot()['b.md']).toBe('b2 from A');
+	});
+
+	it('notices a takeover that happened while the delete question was open', async () => {
+		A.fs.remove('a.md');
+		A.fs.remove('b.md');
+		B.fs.set('b.md', 'b2 from B!');
+		let t = T0;
+		const now = () => new Date(t);
+		const confirmDeletes = async () => {
+			t += 11 * 60_000;
+			await B.sync(undefined, { now });
+			return true;
+		};
+		await expect(A.sync(undefined, { now, confirmDeletes })).rejects.toThrow(/took over/);
+		expect(await remoteText('b.md')).toBe('b2 from B!');
+	});
+
+	it('skips an upload whose remote file changed while it was being sent', async () => {
+		A.fs.set('a.md', 'a2 from A');
+		const transport = interrupted((r) => r.method === 'PUT' && r.url.includes('/.sync/tmp/'), () =>
+			client().put('a.md', 'edited on the server'),
+		);
+		const result = await A.sync(transport);
+		expect(result.errors).toEqual([{ path: 'a.md', message: expect.stringContaining('changed on the server') as string }]);
+		expect(await remoteText('a.md')).toBe('edited on the server');
+		expect(await client().list('.sync/tmp')).toEqual([]);
+		expect((await A.sync()).conflicts).toEqual(['a.md']);
+	});
+
+	it('skips a remote deletion if the file changed on the server meanwhile', async () => {
+		A.fs.remove('b.md');
+		A.fs.set('a.md', 'a2 from A');
+		const transport = interrupted((r) => r.method === 'MOVE', () => client().put('b.md', 'edited on the server'));
+		const result = await A.sync(transport);
+		expect(result.errors.map((e) => e.path)).toEqual(['b.md']);
+		expect(await remoteText('b.md')).toBe('edited on the server');
+	});
+});
+
+describe('a broken folder listing', () => {
+	it.each<[string, (full: string) => { status: number; body: string }]>([
+		['an HTML page sent with 200', () => ({ status: 200, body: '<html><body>Gateway</body></html>' })],
+		['an HTML page sent with 207', () => ({ status: 207, body: '<html><body>Gateway</body></html>' })],
+		['an empty body', () => ({ status: 207, body: '' })],
+		['a truncated body', (full) => ({ status: 207, body: full.slice(0, full.indexOf('</D:response>') + 13) })],
+		['a listing without the folder itself', () => ({ status: 207, body: '<D:multistatus xmlns:D="DAV:"/>' })],
+	])('stops the sync and deletes nothing: %s', async (_name, broken) => {
+		for (let i = 0; i < 30; i++) A.fs.set(`keep${i}.md`, 'k');
+		A.fs.set('notes/n.md', 'n');
+		await A.sync();
+		await B.sync();
+		const before = B.fs.snapshot();
+		const transport: Transport = async (req) => {
+			const res = await fetchTransport(req);
+			if (req.method !== 'PROPFIND' || !req.url.endsWith('/notes/')) return res;
+			const { status, body } = broken(dec.decode(res.body));
+			return { status, headers: {}, body: new TextEncoder().encode(body).buffer };
+		};
+		await expect(B.sync(transport)).rejects.toThrow(/PROPFIND notes failed/);
+		expect(B.fs.snapshot()).toEqual(before);
+		expect((await B.sync()).actions).toEqual([]);
+	});
+});

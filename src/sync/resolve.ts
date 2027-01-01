@@ -1,4 +1,4 @@
-import { sameEtag, type RemoteEntry } from '../webdav/propfind';
+import type { RemoteEntry } from '../webdav/propfind';
 import { uploadFile } from '../remote';
 import { combineVersions } from './combine';
 import { sha256 } from './hash';
@@ -6,6 +6,7 @@ import type { LocalStat } from './local';
 import {
 	moveRemoteToTrash,
 	recordOf,
+	sameRemote,
 	sameStat,
 	trashDirFor,
 	uploadAndRecord,
@@ -49,12 +50,6 @@ export async function loadConflict(ctx: SyncContext, path: string): Promise<Conf
 	if (!remoteEntry) throw new ConflictChangedError('remote');
 	const remote = await ctx.client.get(path);
 	return { path, local, localStat, remote, remoteEntry };
-}
-
-function sameRemote(a: RemoteEntry | null, b: RemoteEntry): boolean {
-	if (!a) return false;
-	if (a.etag && b.etag) return sameEtag(a.etag, b.etag);
-	return a.size === b.size && a.lastModified === b.lastModified;
 }
 
 /** Applies the user's choice. Whatever is dropped goes to a trash, never deleted outright. */
