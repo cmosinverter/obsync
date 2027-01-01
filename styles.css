@@ -49,3 +49,24 @@
 	min-height: 6em;
 	font-family: var(--font-monospace);
 }
+
+/* Setting up another device */
+.obsync-qr {
+	max-width: 340px;
+	margin: var(--size-4-4) auto;
+}
+.obsync-qr svg {
+	display: block;
+	width: 100%;
+	height: auto;
+}
+.obsync-setup-code {
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-large);
+	text-align: center;
+	user-select: text;
+}
+.obsync-setup-paste textarea {
+	width: 100%;
+	min-height: 6em;
+}

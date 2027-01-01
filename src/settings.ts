@@ -66,6 +66,12 @@ export class ObsyncSettingTab extends PluginSettingTab {
 		containerEl.empty();
 		containerEl.addClass('obsync-settings');
 
+		new Setting(containerEl)
+			.setName('Set up with a QR code')
+			.setDesc('Carry these settings to another device, or take them over from one that syncs already.')
+			.addButton((b) => b.setButtonText('Show QR code').onClick(() => this.plugin.showSetup()))
+			.addButton((b) => b.setButtonText('Paste link').onClick(() => this.plugin.pasteSetup()));
+
 		new Setting(containerEl).setName('Connection').setHeading();
 
 		new Setting(containerEl)
